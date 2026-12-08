@@ -1,5 +1,6 @@
 import { index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { aiActions } from "./ai-actions";
+import { appointmentChangeRequests } from "./appointment-change-requests";
 import { appointments } from "./appointments";
 import { createdAt } from "./columns";
 import { actionType } from "./enums";
@@ -13,6 +14,10 @@ export const actionHistory = pgTable(
     aiActionId: uuid("ai_action_id")
       .unique("action_history_ai_action_id_unique")
       .references(() => aiActions.id),
+    /* Plan 55 (sql/010): the accepted change request that made this change (one history row each). */
+    changeRequestId: uuid("change_request_id")
+      .unique("action_history_change_request_id_unique")
+      .references(() => appointmentChangeRequests.id),
     actionType: actionType("action_type").notNull(),
     performedBy: uuid("performed_by")
       .notNull()

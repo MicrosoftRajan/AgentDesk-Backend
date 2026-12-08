@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fullName, phone } from "../../common/schemas";
 
 export const PASSWORD_MIN = 8;
 export const PASSWORD_MAX = 128;
@@ -13,19 +14,14 @@ const password = z
 
 const opaqueToken = z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/);
 
-const fullName = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .regex(/^[^\p{Cc}]+$/u, { message: "Name cannot contain control characters" });
-
-const phone = z.string().trim().regex(/^\+[1-9]\d{7,13}$/, { message: "Use international format, e.g. +919812345678" });
 
 const passwordsMatch = (value: { password: string; confirmPassword: string }) => value.password === value.confirmPassword;
 const mismatch = { message: "Passwords do not match", path: ["confirmPassword"] };
 
-export const signupRole = z.enum(["patient", "receptionist", "doctor"]);
+/* Public signup creates patients only (plan 19). Doctor and receptionist accounts come from an
+admin-only workflow, and admin is never self-created. Sending "patient" is still accepted so
+existing clients keep working; any other role is a 400. */
+export const signupRole = z.enum(["patient"]);
 
 export const signupSchema = z
   .strictObject({

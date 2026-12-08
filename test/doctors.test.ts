@@ -18,6 +18,11 @@ const BHARAT = "22222222-2222-4222-8222-222222222222"; // active, dermatology
 const CHETAN = "33333333-3333-4333-8333-333333333333"; // inactive, cardiology
 const MISSING = "44444444-4444-4444-8444-444444444444";
 const USER_ID = "8f0b6a1e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+/* Doctor logins (profiles.id) for GET /doctors/me. Each differs from its doctors.id. */
+const ANITA_USER = "aaaaaaaa-0000-4000-8000-000000000001"; // linked to ANITA (has appointments)
+const BHARAT_USER = "aaaaaaaa-0000-4000-8000-000000000002"; // linked to BHARAT (no appointments)
+const CHETAN_USER = "aaaaaaaa-0000-4000-8000-000000000003"; // linked to CHETAN (inactive)
+const UNLINKED_USER = "aaaaaaaa-0000-4000-8000-000000000004"; // doctor role, no doctors row
 
 type Json = Record<string, any>;
 
@@ -30,7 +35,7 @@ function seed(repo: FakeDoctorsRepository) {
     experienceYears: 12,
     consultationFee: 800,
     isActive: true,
-  });
+  }, ANITA_USER);
   repo.addDoctor({
     id: BHARAT,
     fullName: "Bharat Kumar",
@@ -39,7 +44,7 @@ function seed(repo: FakeDoctorsRepository) {
     experienceYears: 20,
     consultationFee: 500,
     isActive: true,
-  });
+  }, BHARAT_USER);
   repo.addDoctor({
     id: CHETAN,
     fullName: "Chetan Iyer",
@@ -48,7 +53,7 @@ function seed(repo: FakeDoctorsRepository) {
     experienceYears: 5,
     consultationFee: 1000,
     isActive: false,
-  });
+  }, CHETAN_USER);
   const block = (dayOfWeek: number, startTime: string, endTime: string, isActive = true) =>
     repo.schedules.push({ doctorId: ANITA, dayOfWeek, startTime, endTime, slotDurationMinutes: 30, isActive });
   block(2, "10:00:00", "13:00:00"); // Tuesday (today)
@@ -99,11 +104,12 @@ async function startApp() {
   return { repo: doctorsRepo, call, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 }
 
-const tokenFor = (role: UserRole) => signAccessToken({ userId: USER_ID, role }, SECRET, 900, NOW);
+const tokenFor = (role: UserRole, userId = USER_ID) => signAccessToken({ userId, role }, SECRET, 900, NOW);
 
 /* Every doctors route, so the protection checks below cover all of them. */
 const ROUTES: Array<[method: string, path: string]> = [
   ["GET", "/doctors"],
+  ["GET", "/doctors/me"],
   ["GET", `/doctors/${ANITA}`],
   ["GET", `/doctors/${ANITA}/schedule`],
   ["GET", `/doctors/${ANITA}/availability?date=2026-11-25`],
@@ -182,6 +188,7 @@ describe("doctors API", () => {
       );
       assert.deepEqual(res.json.data.pagination, { page: 1, pageSize: 20, total: 2, totalPages: 1 });
       assert.deepEqual(Object.keys(res.json.data.doctors[0]).sort(), [
+        "avatarUrl",
         "consultationFee",
         "experienceYears",
         "fullName",
@@ -221,6 +228,80 @@ describe("doctors API", () => {
         assert.equal(res.json.error.code, "VALIDATION_ERROR");
         assert.ok(res.json.error.details.every((d: Json) => d.path.startsWith("query")), query);
       }
+    });
+  });
+
+  describe("GET /doctors/me", () => {
+    /* Its own app instance, so these requests don't count against the shared app's rate limit. */
+    let m: Awaited<ReturnType<typeof startApp>>;
+    before(async () => {
+      m = await startApp();
+    });
+    after(() => m.close());
+    const me = async (userId: string, query = "") =>
+      m.call("GET", `/doctors/me${query}`, { token: await tokenFor("doctor", userId) });
+
+    it("returns only the signed-in doctor's own profile, found from the token", async () => {
+      const anita = await me(ANITA_USER);
+      assert.equal(anita.status, 200);
+      assert.deepEqual(anita.json.data.doctor, {
+        id: ANITA,
+        fullName: "Anita Rao",
+        specialization: "Cardiology",
+        qualification: "MBBS, MD",
+        experienceYears: 12,
+        consultationFee: 800,
+        isActive: true,
+        avatarUrl: null,
+      });
+      const bharat = await me(BHARAT_USER);
+      assert.equal(bharat.json.data.doctor.id, BHARAT);
+      assert.equal(anita.headers.get("cache-control"), "no-store");
+    });
+
+    it("works for a doctor with no appointments", async () => {
+      assert.equal(m.repo.appointments.some((a) => a.doctorId === BHARAT), false);
+      const res = await me(BHARAT_USER);
+      assert.equal(res.status, 200);
+      assert.equal(res.json.data.doctor.fullName, "Bharat Kumar");
+    });
+
+    it("shows an inactive doctor their own profile (GET /doctors/:id hides it from them)", async () => {
+      const res = await me(CHETAN_USER);
+      assert.equal(res.status, 200);
+      assert.equal(res.json.data.doctor.isActive, false);
+      const byId = await m.call("GET", `/doctors/${CHETAN}`, { token: await tokenFor("doctor", CHETAN_USER) });
+      assert.equal(byId.status, 404);
+    });
+
+    it("returns 404 DOCTOR_PROFILE_NOT_FOUND for a doctor login without a doctors row", async () => {
+      const res = await me(UNLINKED_USER);
+      assert.equal(res.status, 404);
+      assert.equal(res.json.error.code, "DOCTOR_PROFILE_NOT_FOUND");
+    });
+
+    it("never accepts a doctor ID from the client (400), and never returns another doctor", async () => {
+      for (const q of [`?id=${BHARAT}`, `?doctorId=${BHARAT}`, `?profileId=${BHARAT_USER}`]) {
+        const res = await me(ANITA_USER, q);
+        assert.equal(res.status, 400, q);
+        assert.ok(!res.text.includes("Bharat"), q);
+      }
+    });
+
+    it("is for doctors only: other roles get 403 before validation", async () => {
+      for (const role of ["admin", "receptionist", "patient"] as const) {
+        for (const q of ["", `?id=${ANITA}`]) {
+          const res = await m.call("GET", `/doctors/me${q}`, { token: await tokenFor(role, ANITA_USER) });
+          assert.equal(res.status, 403, `${role} ${q}`);
+          assert.equal(res.json.error.code, "AUTH_INSUFFICIENT_ROLE");
+        }
+      }
+    });
+
+    it("is not read as GET /doctors/:id", async () => {
+      const res = await me(ANITA_USER);
+      assert.notEqual(res.status, 400);
+      assert.equal(res.json.error, undefined);
     });
   });
 
@@ -307,6 +388,57 @@ describe("doctors API", () => {
         assert.equal(res.status, 400, query);
         assert.equal(res.json.error.code, "VALIDATION_ERROR");
       }
+    });
+  });
+
+  describe("GET /doctors/:id/availability/month", () => {
+    /* Its own app instance, so these requests don't count against the shared app's rate limit. */
+    let m: Awaited<ReturnType<typeof startApp>>;
+    let patient: string;
+    before(async () => {
+      m = await startApp();
+      patient = await tokenFor("patient");
+    });
+    after(() => m.close());
+    const month = (id: string, query: string) => m.call("GET", `/doctors/${id}/availability/month?${query}`, { token: patient });
+
+    it("counts free slots per date with the same rules as the one-date view, from today only", async () => {
+      const res = await month(ANITA, "month=2026-11");
+      assert.equal(res.status, 200, res.text);
+      assert.equal(res.json.data.timezone, TZ);
+      assert.equal(res.json.data.month, "2026-11");
+      const days = res.json.data.days as { date: string; freeSlots: number }[];
+      assert.deepEqual(days.map((d) => d.date), ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"]);
+      for (const { date, freeSlots } of days) {
+        const one = await m.call("GET", `/doctors/${ANITA}/availability?date=${date}`, { token: patient });
+        assert.equal(freeSlots, one.json.data.slots.length, date);
+      }
+      // today: 15-minute cut-off and the 12:00 booking; 25th: bookings; 26th: day off; Monday 30th: no hours.
+      assert.deepEqual(days.slice(0, 4).map((d) => d.freeSlots), [2, 4, 0, 0]);
+      assert.equal(days[6]?.freeSlots, 0);
+    });
+
+    it("stops at the 90-day window and returns nothing for a doctor without hours", async () => {
+      const feb = await month(ANITA, "month=2027-02");
+      assert.equal(feb.status, 200, feb.text);
+      assert.equal(feb.json.data.days.length, 22);
+      assert.equal(feb.json.data.days.at(-1).date, "2027-02-22");
+      const bharat = await month(BHARAT, "month=2026-12");
+      assert.ok(bharat.json.data.days.every((d: Json) => d.freeSlots === 0));
+    });
+
+    it("rejects months outside the window and malformed input (400), hides inactive doctors (404)", async () => {
+      for (const query of ["month=2026-10", "month=2027-03", "month=2026-13", "month=2026-1", "month=", "", "month=2026-11&extra=1"]) {
+        const res = await month(ANITA, query);
+        assert.equal(res.status, 400, query);
+        assert.equal(res.json.error.code, "VALIDATION_ERROR");
+      }
+      assert.equal((await month(CHETAN, "month=2026-12")).status, 404);
+      assert.equal((await month(MISSING, "month=2026-12")).status, 404);
+    });
+
+    it("requires a token", async () => {
+      assert.equal((await m.call("GET", `/doctors/${ANITA}/availability/month?month=2026-11`)).status, 401);
     });
   });
 

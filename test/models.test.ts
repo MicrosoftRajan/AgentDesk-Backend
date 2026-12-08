@@ -27,6 +27,13 @@ const tables: PgTable[] = [
   models.refreshTokens,
   models.passwordResetTokens,
   models.emailVerificationTokens,
+  models.aiSummaryRequests,
+  models.prescriptions,
+  models.prescriptionItems,
+  models.medicalRecords,
+  models.patientFavouriteDoctors,
+  models.appointmentChangeRequests,
+  models.changeRequestEvents,
 ];
 
 function sqlText(chunk: SQL) {
@@ -65,18 +72,25 @@ function defaultOf(column: PgColumn): string | undefined {
 }
 
 describe("models", () => {
-  it("defines the ten ER tables plus the three auth token tables, and no others", () => {
+  it("defines the ten ER tables, the three auth token tables, the 39e audit table, the 48a prescription tables and the 49a medical records table, the plan 54 favourites table, the plan 55 change request and event tables, and no others", () => {
     assert.deepEqual(tables.map(getTableName).sort(), [
       "action_history",
       "ai_actions",
+      "ai_summary_requests",
+      "appointment_change_requests",
       "appointments",
+      "change_request_events",
       "doctor_schedules",
       "doctor_unavailability",
       "doctors",
       "email_verification_tokens",
+      "medical_records",
       "notifications",
       "password_reset_tokens",
+      "patient_favourite_doctors",
       "patients",
+      "prescription_items",
+      "prescriptions",
       "profiles",
       "refresh_tokens",
       "users",
@@ -95,9 +109,22 @@ describe("models", () => {
       "cancelled",
       "no_show",
       "rescheduled",
+      "in_consultation",
     ]);
     assert.deepEqual(models.actionType.enumName, "action_type");
-    assert.deepEqual(models.actionType.enumValues, ["book", "reschedule", "cancel"]);
+    assert.deepEqual(models.actionType.enumValues, [
+      "book",
+      "reschedule",
+      "cancel",
+      "start_consultation",
+      "complete",
+      "mark_no_show",
+      "prescribe",
+      "upload_record",
+      "delete_record",
+      // Plan 55 (sql/010).
+      "reassign",
+    ]);
     assert.deepEqual(models.actionStatus.enumName, "action_status");
     assert.deepEqual(models.actionStatus.enumValues, ["pending", "approved", "rejected", "expired"]);
     assert.deepEqual(models.notificationType.enumName, "notification_type");
@@ -107,7 +134,41 @@ describe("models", () => {
       "cancelled",
       "reminder",
       "action_pending",
+      "completed",
+      // Plan 55 (sql/010).
+      "change_request",
+      "change_request_decided",
+      "confirmation_needed",
+      "patient_responded",
+      "reassigned",
+      "proposal_withdrawn",
     ]);
+    assert.deepEqual(models.medicalRecordType.enumName, "medical_record_type");
+    assert.deepEqual(models.medicalRecordType.enumValues, [
+      "blood_test",
+      "imaging",
+      "outside_prescription",
+      "discharge_summary",
+      "other",
+    ]);
+    assert.deepEqual(models.medicalRecordStatus.enumName, "medical_record_status");
+    assert.deepEqual(models.medicalRecordStatus.enumValues, ["pending", "ready", "deleting"]);
+    assert.deepEqual(models.changeRequestKind.enumName, "change_request_kind");
+    assert.deepEqual(models.changeRequestKind.enumValues, ["replace_doctor", "reschedule"]);
+    assert.deepEqual(models.changeRequestStatus.enumName, "change_request_status");
+    assert.deepEqual(models.changeRequestStatus.enumValues, [
+      "pending",
+      "under_review",
+      "awaiting_patient_confirmation",
+      "approved",
+      "rejected",
+      "withdrawn",
+    ]);
+    assert.deepEqual(models.OPEN_CHANGE_REQUEST_STATUSES, ["pending", "under_review", "awaiting_patient_confirmation"]);
+    assert.deepEqual(models.absenceKind.enumName, "absence_kind");
+    assert.deepEqual(models.absenceKind.enumValues, ["leave", "blocked_time", "emergency"]);
+    assert.deepEqual(models.absenceStatus.enumName, "absence_status");
+    assert.deepEqual(models.absenceStatus.enumValues, ["pending", "approved", "rejected", "withdrawn"]);
   });
 
   it("users: login data only, case-insensitive unique email", () => {
@@ -135,15 +196,41 @@ describe("models", () => {
       profiles: ["phone", "avatar_url"],
       doctors: [],
       doctor_schedules: [],
-      doctor_unavailability: ["reason"],
+      doctor_unavailability: ["reason", "start_time", "end_time", "requested_by", "decided_by", "decided_at", "decision_note"],
       patients: ["profile_id", "email", "address", "medical_notes"],
       appointments: ["reason", "notes", "rescheduled_from"],
       ai_actions: ["doctor_id", "related_patient_id", "related_appointment_id"],
-      action_history: ["ai_action_id", "approved_by", "appointment_id", "before_state"],
-      notifications: ["related_appointment_id", "related_ai_action_id"],
+      action_history: ["ai_action_id", "change_request_id", "approved_by", "appointment_id", "before_state"],
+      notifications: ["related_appointment_id", "related_ai_action_id", "related_change_request_id", "related_absence_id"],
       refresh_tokens: ["revoked_at", "replaced_by_id"],
       password_reset_tokens: ["used_at"],
       email_verification_tokens: ["used_at"],
+      ai_summary_requests: ["completed_at"],
+      prescriptions: [],
+      prescription_items: ["instructions"],
+      medical_records: ["record_date"],
+      patient_favourite_doctors: [],
+      appointment_change_requests: [
+        "absence_id",
+        "suggested_date",
+        "suggested_start_time",
+        "reviewer_id",
+        "review_started_at",
+        "proposed_doctor_id",
+        "proposed_date",
+        "proposed_start_time",
+        "proposed_end_time",
+        "proposed_by",
+        "proposed_at",
+        "patient_response_by",
+        "patient_response_at",
+        "confirmation_method",
+        "decided_by",
+        "decided_at",
+        "decision_note",
+        "result_appointment_id",
+      ],
+      change_request_events: ["change_request_id", "absence_id", "from_status", "note", "details"],
     };
     for (const table of tables) {
       const nullable = columns(table)
@@ -167,7 +254,7 @@ describe("models", () => {
         created_at: now,
         updated_at: now,
       },
-      doctor_unavailability: { id: uuid, created_at: now, updated_at: now },
+      doctor_unavailability: { id: uuid, kind: '"leave"', status: '"approved"', created_at: now, updated_at: now },
       patients: { id: uuid, created_at: now, updated_at: now },
       appointments: { id: uuid, status: '"scheduled"', created_at: now, updated_at: now },
       ai_actions: { id: uuid, status: '"pending"', created_at: now, updated_at: now },
@@ -176,6 +263,13 @@ describe("models", () => {
       refresh_tokens: { id: uuid, family_id: uuid, created_at: now },
       password_reset_tokens: { id: uuid, created_at: now },
       email_verification_tokens: { id: uuid, created_at: now },
+      ai_summary_requests: { id: uuid, status: '"requested"', created_at: now },
+      prescriptions: { id: uuid, saved_at: now, created_at: now, updated_at: now },
+      prescription_items: { id: uuid, created_at: now },
+      medical_records: { id: uuid, status: '"pending"', created_at: now, updated_at: now },
+      patient_favourite_doctors: { id: uuid, created_at: now },
+      appointment_change_requests: { id: uuid, is_emergency: "false", status: '"pending"', created_at: now, updated_at: now },
+      change_request_events: { id: uuid, created_at: now },
     };
     for (const table of tables) {
       const actual: Record<string, string> = {};
@@ -195,7 +289,7 @@ describe("models", () => {
     assert.equal(models.emailVerificationTokens.expiresAt.hasDefault, false);
   });
 
-  it("has the six ER check constraints", () => {
+  it("has the ER check constraints (six, plus the 39a AI-card check, the 39e audit status check, the 48a item checks and the 49a record checks)", () => {
     const checks = tables.flatMap((t) =>
       getTableConfig(t).checks.map((c) => [c.name, sqlText(c.value)] as const),
     );
@@ -208,7 +302,82 @@ describe("models", () => {
         "doctor_unavailability_date_order_check",
         '"doctor_unavailability"."end_date" >= "doctor_unavailability"."start_date"',
       ],
+      // Plan 55 (sql/010): times both-or-neither on one date, leave is whole days, decisions, note length.
+      [
+        "doctor_unavailability_times_check",
+        '("doctor_unavailability"."start_time" is null) = ("doctor_unavailability"."end_time" is null) and ("doctor_unavailability"."start_time" is null or ("doctor_unavailability"."end_time" > "doctor_unavailability"."start_time" and "doctor_unavailability"."start_date" = "doctor_unavailability"."end_date"))',
+      ],
+      [
+        "doctor_unavailability_kind_times_check",
+        `("doctor_unavailability"."kind" = 'leave' and "doctor_unavailability"."start_time" is null) or ("doctor_unavailability"."kind" = 'blocked_time' and "doctor_unavailability"."start_time" is not null) or "doctor_unavailability"."kind" = 'emergency'`,
+      ],
+      [
+        "doctor_unavailability_decided_check",
+        `("doctor_unavailability"."status" = 'pending' and "doctor_unavailability"."decided_at" is null) or "doctor_unavailability"."status" = 'approved' or ("doctor_unavailability"."status" in ('rejected', 'withdrawn') and "doctor_unavailability"."decided_at" is not null)`,
+      ],
+      [
+        "doctor_unavailability_note_length_check",
+        '"doctor_unavailability"."decision_note" is null or char_length("doctor_unavailability"."decision_note") <= 500',
+      ],
       ["appointments_time_order_check", '"appointments"."end_time" > "appointments"."start_time"'],
+      // Plan 39a (sql/004): AI cards carry booking actions only.
+      ["ai_actions_booking_actions_only", `"ai_actions"."action_type" in ('book', 'reschedule', 'cancel')`],
+      // Plan 39e (sql/006): the summary audit outcome.
+      [
+        "ai_summary_requests_status_check",
+        `"ai_summary_requests"."status" in ('requested', 'ok', 'failed', 'unavailable')`,
+      ],
+      // Plan 48a (sql/007): item position and field lengths (the server also validates them).
+      ["prescription_items_position_check", '"prescription_items"."position" between 0 and 19'],
+      ["prescription_items_medicine_check", 'char_length(btrim("prescription_items"."medicine")) between 1 and 120'],
+      ["prescription_items_dose_check", 'char_length(btrim("prescription_items"."dose")) between 1 and 120'],
+      ["prescription_items_frequency_check", 'char_length(btrim("prescription_items"."frequency")) between 1 and 120'],
+      ["prescription_items_duration_check", 'char_length(btrim("prescription_items"."duration")) between 1 and 120'],
+      [
+        "prescription_items_instructions_check",
+        '"prescription_items"."instructions" is null or char_length(btrim("prescription_items"."instructions")) between 1 and 500',
+      ],
+      // Plan 49a (sql/008): record fields, the three allowed file types, 10 MB, and safe storage keys.
+      ["medical_records_title_check", 'char_length(btrim("medical_records"."title")) between 1 and 120'],
+      [
+        "medical_records_record_date_check",
+        `"medical_records"."record_date" is null or "medical_records"."record_date" >= date '1900-01-01'`,
+      ],
+      ["medical_records_file_name_check", 'char_length(btrim("medical_records"."file_name")) between 1 and 255'],
+      [
+        "medical_records_mime_type_check",
+        `"medical_records"."mime_type" in ('application/pdf', 'image/jpeg', 'image/png')`,
+      ],
+      ["medical_records_size_bytes_check", '"medical_records"."size_bytes" between 1 and 10485760'],
+      [
+        "medical_records_storage_key_check",
+        `char_length("medical_records"."storage_key") between 1 and 200 and position('..' in "medical_records"."storage_key") = 0 and left("medical_records"."storage_key", 1) <> '/'`,
+      ],
+      // Plan 55 (sql/010): lengths, a time needs a date, complete review/proposal/response groups,
+      // what each status requires, and decided exactly when final.
+      ["change_requests_reason_length_check", 'char_length("appointment_change_requests"."reason") between 1 and 500'],
+      ["change_requests_note_length_check", '"appointment_change_requests"."decision_note" is null or char_length("appointment_change_requests"."decision_note") <= 500'],
+      ["change_requests_suggested_time_check", '"appointment_change_requests"."suggested_start_time" is null or "appointment_change_requests"."suggested_date" is not null'],
+      ["change_requests_review_check", 'num_nulls("appointment_change_requests"."reviewer_id", "appointment_change_requests"."review_started_at") in (0, 2)'],
+      [
+        "change_requests_proposal_complete_check",
+        'num_nulls("appointment_change_requests"."proposed_doctor_id", "appointment_change_requests"."proposed_date", "appointment_change_requests"."proposed_start_time", "appointment_change_requests"."proposed_end_time", "appointment_change_requests"."proposed_by", "appointment_change_requests"."proposed_at") in (0, 6)',
+      ],
+      ["change_requests_proposal_time_check", '"appointment_change_requests"."proposed_end_time" is null or "appointment_change_requests"."proposed_end_time" > "appointment_change_requests"."proposed_start_time"'],
+      [
+        "change_requests_proposal_status_check",
+        `("appointment_change_requests"."proposed_doctor_id" is not null) = ("appointment_change_requests"."status" in ('awaiting_patient_confirmation', 'approved'))`,
+      ],
+      ["change_requests_response_status_check", `("appointment_change_requests"."patient_response_at" is not null) = ("appointment_change_requests"."status" = 'approved')`],
+      ["change_requests_approved_check", `"appointment_change_requests"."status" <> 'approved' or "appointment_change_requests"."result_appointment_id" is not null`],
+      [
+        "change_requests_response_check",
+        `num_nulls("appointment_change_requests"."patient_response_by", "appointment_change_requests"."patient_response_at", "appointment_change_requests"."confirmation_method") in (0, 3) and ("appointment_change_requests"."confirmation_method" is null or "appointment_change_requests"."confirmation_method" in ('in_app', 'phone'))`,
+      ],
+      ["change_requests_decided_check", `("appointment_change_requests"."status" in ('approved', 'rejected', 'withdrawn')) = ("appointment_change_requests"."decided_at" is not null)`],
+      // Plan 55: an event is about exactly one request or one absence.
+      ["change_request_events_target_check", 'num_nonnulls("change_request_events"."change_request_id", "change_request_events"."absence_id") = 1'],
+      ["change_request_events_note_length_check", '"change_request_events"."note" is null or char_length("change_request_events"."note") <= 500'],
     ]);
   });
 
@@ -224,9 +393,15 @@ describe("models", () => {
       "patients.profile_id:patients_profile_id_unique",
       "appointments.rescheduled_from:appointments_rescheduled_from_unique",
       "action_history.ai_action_id:action_history_ai_action_id_unique",
+      // Plan 55: one history row per approved change request.
+      "action_history.change_request_id:action_history_change_request_id_unique",
       "refresh_tokens.token_hash:refresh_tokens_token_hash_unique",
       "password_reset_tokens.token_hash:password_reset_tokens_token_hash_unique",
       "email_verification_tokens.token_hash:email_verification_tokens_token_hash_unique",
+      // Plan 48a: at most one prescription per appointment.
+      "prescriptions.appointment_id:prescriptions_appointment_id_unique",
+      // Plan 49a: each stored file has one record.
+      "medical_records.storage_key:medical_records_storage_key_unique",
     ]);
 
     const composite = tables.flatMap((t) =>
@@ -236,6 +411,8 @@ describe("models", () => {
     );
     assert.deepEqual(composite, [
       "doctor_schedules:doctor_schedules_doctor_day_start_unique(doctor_id,day_of_week,start_time)",
+      "prescription_items:prescription_items_position_unique(prescription_id,position)",
+      "patient_favourite_doctors:patient_favourite_doctors_unique(patient_id,doctor_id)",
     ]);
 
     const uniqueIndexes = tables.flatMap((t) =>
@@ -243,7 +420,12 @@ describe("models", () => {
         .indexes.filter((i) => i.config.unique)
         .map((i) => i.config.name),
     );
-    assert.deepEqual(uniqueIndexes, ["users_email_lower_unique", "unique_active_doctor_slot"]);
+    assert.deepEqual(uniqueIndexes, [
+      "users_email_lower_unique",
+      "unique_active_doctor_slot",
+      "one_open_change_request",
+      "change_request_slot_hold",
+    ]);
   });
 
   it("reschedule link is optional one-to-one", () => {
@@ -261,6 +443,9 @@ describe("models", () => {
       [models.doctors, "profile_id", "profiles.id", "no action"],
       [models.doctorSchedules, "doctor_id", "doctors.id", "cascade"],
       [models.doctorUnavailability, "doctor_id", "doctors.id", "cascade"],
+      // Plan 55: who asked for time off and who decided it.
+      [models.doctorUnavailability, "requested_by", "profiles.id", "no action"],
+      [models.doctorUnavailability, "decided_by", "profiles.id", "no action"],
       [models.patients, "profile_id", "profiles.id", "no action"],
       [models.appointments, "patient_id", "patients.id", "restrict"],
       [models.appointments, "doctor_id", "doctors.id", "restrict"],
@@ -277,10 +462,40 @@ describe("models", () => {
       [models.notifications, "user_id", "profiles.id", "no action"],
       [models.notifications, "related_appointment_id", "appointments.id", "no action"],
       [models.notifications, "related_ai_action_id", "ai_actions.id", "no action"],
+      [models.notifications, "related_change_request_id", "appointment_change_requests.id", "no action"],
+      [models.notifications, "related_absence_id", "doctor_unavailability.id", "no action"],
+      [models.actionHistory, "change_request_id", "appointment_change_requests.id", "no action"],
       [models.refreshTokens, "user_id", "users.id", "cascade"],
       [models.refreshTokens, "replaced_by_id", "refresh_tokens.id", "no action"],
       [models.passwordResetTokens, "user_id", "users.id", "cascade"],
       [models.emailVerificationTokens, "user_id", "users.id", "cascade"],
+      // Plan 39e: audit rows keep their links (no cascade; the server never deletes them).
+      [models.aiSummaryRequests, "requested_by", "profiles.id", "no action"],
+      [models.aiSummaryRequests, "patient_id", "patients.id", "no action"],
+      // Plan 48a: a prescribed appointment can't be deleted; items go with their prescription.
+      [models.prescriptions, "appointment_id", "appointments.id", "restrict"],
+      [models.prescriptionItems, "prescription_id", "prescriptions.id", "cascade"],
+      // Plan 49a: a patient with records can't be deleted; the uploader link is kept.
+      [models.medicalRecords, "patient_id", "patients.id", "restrict"],
+      [models.medicalRecords, "uploaded_by", "profiles.id", "no action"],
+      // Plan 54: a favourite is a preference; it goes with its patient or doctor.
+      [models.patientFavouriteDoctors, "patient_id", "patients.id", "cascade"],
+      [models.patientFavouriteDoctors, "doctor_id", "doctors.id", "cascade"],
+      // Plan 55: a request is an audit record. Its appointment and doctor can't be deleted under it.
+      [models.appointmentChangeRequests, "appointment_id", "appointments.id", "restrict"],
+      [models.appointmentChangeRequests, "doctor_id", "doctors.id", "restrict"],
+      [models.appointmentChangeRequests, "requested_by", "profiles.id", "no action"],
+      [models.appointmentChangeRequests, "absence_id", "doctor_unavailability.id", "no action"],
+      [models.appointmentChangeRequests, "reviewer_id", "profiles.id", "no action"],
+      [models.appointmentChangeRequests, "proposed_doctor_id", "doctors.id", "no action"],
+      [models.appointmentChangeRequests, "proposed_by", "profiles.id", "no action"],
+      [models.appointmentChangeRequests, "patient_response_by", "profiles.id", "no action"],
+      [models.appointmentChangeRequests, "decided_by", "profiles.id", "no action"],
+      [models.appointmentChangeRequests, "result_appointment_id", "appointments.id", "no action"],
+      // Plan 55: audit events keep their links (insert-only; nothing is deleted under them).
+      [models.changeRequestEvents, "change_request_id", "appointment_change_requests.id", "no action"],
+      [models.changeRequestEvents, "absence_id", "doctor_unavailability.id", "no action"],
+      [models.changeRequestEvents, "actor_id", "profiles.id", "no action"],
     ];
     for (const [table, column, target, onDelete] of expected) {
       assert.deepEqual(fk(table, column), { target, onDelete }, `${getTableName(table)}.${column}`);
@@ -321,13 +536,36 @@ describe("models", () => {
     assert.equal(sqlText(idx.where), '"notifications"."is_read" = false');
   });
 
-  it("only the two documented indexes are partial", () => {
+  it("partial indexes: one open change request per appointment, and one hold per proposed slot (plan 55)", () => {
+    const open = index(models.appointmentChangeRequests, "one_open_change_request");
+    assert.equal(open.unique, true);
+    assert.deepEqual(open.columns.map((c) => ("name" in c ? c.name : "?")), ["appointment_id"]);
+    assert.ok(open.where);
+    assert.equal(
+      sqlText(open.where),
+      `"appointment_change_requests"."status" in ('pending', 'under_review', 'awaiting_patient_confirmation')`,
+    );
+    assert.deepEqual([...models.OPEN_CHANGE_REQUEST_STATUSES], ["pending", "under_review", "awaiting_patient_confirmation"]);
+
+    const hold = index(models.appointmentChangeRequests, "change_request_slot_hold");
+    assert.equal(hold.unique, true);
+    assert.deepEqual(hold.columns.map((c) => ("name" in c ? c.name : "?")), ["proposed_doctor_id", "proposed_date", "proposed_start_time"]);
+    assert.ok(hold.where);
+    assert.equal(sqlText(hold.where), `"appointment_change_requests"."status" = 'awaiting_patient_confirmation'`);
+  });
+
+  it("only the four documented indexes are partial", () => {
     const partial = tables.flatMap((t) =>
       getTableConfig(t)
         .indexes.filter((i) => i.config.where)
         .map((i) => i.config.name),
     );
-    assert.deepEqual(partial, ["unique_active_doctor_slot", "idx_notifications_user_unread"]);
+    assert.deepEqual(partial, [
+      "unique_active_doctor_slot",
+      "idx_notifications_user_unread",
+      "one_open_change_request",
+      "change_request_slot_hold",
+    ]);
   });
 
   it("uses date, time, timestamptz and numeric(10,2)", () => {
@@ -344,7 +582,10 @@ describe("models", () => {
   it("keeps every ER index name", () => {
     assert.deepEqual(indexNames(models.doctors), ["idx_doctors_specialization", "idx_doctors_is_active"]);
     assert.deepEqual(indexNames(models.doctorSchedules), ["idx_schedules_doctor_day"]);
-    assert.deepEqual(indexNames(models.doctorUnavailability), ["idx_unavailability_doctor_dates"]);
+    assert.deepEqual(indexNames(models.doctorUnavailability), [
+      "idx_unavailability_doctor_dates",
+      "idx_unavailability_doctor_status_dates",
+    ]);
     assert.deepEqual(indexNames(models.patients), ["idx_patients_phone", "idx_patients_name"]);
     assert.deepEqual(indexNames(models.appointments), [
       "unique_active_doctor_slot",
@@ -362,10 +603,29 @@ describe("models", () => {
     assert.deepEqual(indexNames(models.notifications), [
       "idx_notifications_user_unread",
       "idx_notifications_ai_action",
+      "idx_notifications_change_request",
+      "idx_notifications_absence",
     ]);
     assert.deepEqual(indexNames(models.refreshTokens), ["idx_refresh_tokens_user", "idx_refresh_tokens_family"]);
     assert.deepEqual(indexNames(models.passwordResetTokens), ["idx_password_reset_tokens_user"]);
     assert.deepEqual(indexNames(models.emailVerificationTokens), ["idx_email_verification_tokens_user"]);
+    // Plan 48a: the two unique constraints serve the lookups; no extra indexes.
+    assert.deepEqual(indexNames(models.prescriptions), []);
+    assert.deepEqual(indexNames(models.prescriptionItems), []);
+    // Plan 49a: the patient's list, newest first.
+    assert.deepEqual(indexNames(models.medicalRecords), ["medical_records_patient_created_idx"]);
+    // Plan 55: the pending guard, the admin queue (by status, oldest first) and the doctor's own list.
+    assert.deepEqual(indexNames(models.appointmentChangeRequests), [
+      "one_open_change_request",
+      "change_request_slot_hold",
+      "idx_change_requests_status_created",
+      "idx_change_requests_doctor_created",
+      "idx_change_requests_absence",
+    ]);
+    assert.deepEqual(indexNames(models.changeRequestEvents), [
+      "idx_change_request_events_request",
+      "idx_change_request_events_absence",
+    ]);
   });
 
   describe("relations", () => {
@@ -380,7 +640,7 @@ describe("models", () => {
           count++;
         }
       }
-      assert.equal(count, 46);
+      assert.equal(count, 83);
     });
 
     it("every 'one' relation with fields matches a declared foreign key", () => {
@@ -441,6 +701,25 @@ assertType<Equal<models.Doctor["consultationFee"], string>>();
 assertType<Equal<models.Appointment["appointmentDate"], string>>();
 assertType<Equal<models.Appointment["rescheduledFrom"], string | null>>();
 assertType<Equal<models.AiAction["expiresAt"], Date>>();
+assertType<Equal<RequiredKeys<models.NewPrescription>, "appointmentId">>();
+assertType<
+  Equal<
+    RequiredKeys<models.NewPrescriptionItem>,
+    "prescriptionId" | "position" | "medicine" | "dose" | "frequency" | "duration"
+  >
+>();
+assertType<Equal<models.PrescriptionItem["instructions"], string | null>>();
+assertType<
+  Equal<
+    RequiredKeys<models.NewMedicalRecord>,
+    "patientId" | "uploadedBy" | "title" | "recordType" | "fileName" | "mimeType" | "sizeBytes" | "storageKey"
+  >
+>();
+assertType<Equal<models.MedicalRecord["recordDate"], string | null>>();
+assertType<Equal<RequiredKeys<models.NewAppointmentChangeRequest>, "appointmentId" | "doctorId" | "requestedBy" | "kind" | "reason">>();
+assertType<Equal<RequiredKeys<models.NewChangeRequestEvent>, "actorId" | "actorRole" | "toStatus">>();
+assertType<Equal<RequiredKeys<models.NewDoctorUnavailability>, "doctorId" | "startDate" | "endDate">>();
+assertType<Equal<models.AppointmentChangeRequest["decidedAt"], Date | null>>();
 assertType<
   Equal<
     RequiredKeys<models.NewAiAction>,
