@@ -43,7 +43,8 @@ describe("computeFreeSlots", () => {
 
   it("on today, hides slots that start within the next 15 minutes", () => {
     assert.deepEqual(starts({ date: "2026-11-24" }), ["11:30"]); // 10:50 → earliest 11:05
-    assert.deepEqual(starts({ date: "2026-11-24", nowMinutes: 9 * 60 + 45 }), ["10:00", "10:30", "11:00", "11:30"]); // 10:00 exactly 15 min away
+    assert.deepEqual(starts({ date: "2026-11-24", nowMinutes: 9 * 60 + 45 }), ["10:30", "11:00", "11:30"]); // 10:00 is exactly 15 min away: hidden
+    assert.deepEqual(starts({ date: "2026-11-24", nowMinutes: 9 * 60 + 44 }), ["10:00", "10:30", "11:00", "11:30"]); // 16 min away: shown
     assert.deepEqual(starts({ date: "2026-11-24", nowMinutes: 9 * 60 + 46 }), ["10:30", "11:00", "11:30"]);
   });
 
