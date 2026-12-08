@@ -1,3 +1,6 @@
+# Build output from `npm run build`.
+dist/
+
 # Local secrets. Never commit.
 .env
 .env.*

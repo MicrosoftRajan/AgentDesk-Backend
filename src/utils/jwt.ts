@@ -37,8 +37,12 @@ export class InvalidAccessToken extends Error {
   }
 }
 
+/* What a verified token gives back: the claims plus its expiry (seconds since epoch), so a
+long-lived connection such as the live socket can close itself when the token runs out. */
+export type VerifiedAccessClaims = AccessClaims & { exp: number };
+
 // This function will verify the token
-export async function verifyAccessToken(token: string, secret: Uint8Array, now: Date): Promise<AccessClaims> {
+export async function verifyAccessToken(token: string, secret: Uint8Array, now: Date): Promise<VerifiedAccessClaims> {
   try {
     const { payload } = await jwtVerify(token, secret, {
       algorithms: ["HS256"],
@@ -55,7 +59,8 @@ export async function verifyAccessToken(token: string, secret: Uint8Array, now: 
     if (typeof role !== "string" || !(userRole.enumValues as readonly string[]).includes(role)) {
       throw new InvalidAccessToken();
     }
-    return { userId: payload.sub, role: role as UserRole };
+    if (typeof payload.exp !== "number") throw new InvalidAccessToken();
+    return { userId: payload.sub, role: role as UserRole, exp: payload.exp };
   } catch {
     throw new InvalidAccessToken();
   }

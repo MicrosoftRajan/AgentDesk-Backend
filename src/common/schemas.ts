@@ -18,6 +18,17 @@ const wholeNumber = (min: number, max: number, fallback: number) =>
     .pipe(z.number().int().min(min).max(max))
     .default(fallback);
 
+/* A person's name: 1–100 characters (fits varchar(100)), no control characters. */
+export const fullName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[^\p{Cc}]+$/u, { message: "Name cannot contain control characters" });
+
+/* E.164-style phone: "+", country code, number; at most 15 characters, so it fits varchar(15). */
+export const phone = z.string().trim().regex(/^\+[1-9]\d{7,13}$/, { message: "Use international format, e.g. +919812345678" });
+
 export const MAX_PAGE_SIZE = 100;
 
 export const pagination = {

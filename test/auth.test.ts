@@ -209,21 +209,22 @@ describe("auth API", () => {
       }
     });
 
-    it("saves patient, receptionist, or doctor from signup and rejects admin", async () => {
-      for (const role of ["patient", "receptionist", "doctor"] as const) {
-        const p = newPerson();
-        const res = await h.call("POST", "/auth/signup", { ...p, confirmPassword: p.password, role });
-        assert.equal(res.status, 201, res.text);
-        assert.equal(res.json.data.user.role, role);
-        assert.equal(decodeJwt(res.json.data.tokens.accessToken).role, role);
-      }
+    it("creates patients only: accepts role patient and rejects every staff role (plan 19)", async () => {
+      const p = newPerson();
+      const res = await h.call("POST", "/auth/signup", { ...p, confirmPassword: p.password, role: "patient" });
+      assert.equal(res.status, 201, res.text);
+      assert.equal(res.json.data.user.role, "patient");
+      assert.equal(decodeJwt(res.json.data.tokens.accessToken).role, "patient");
 
       const before = h.repo.accounts.size;
-      const admin = newPerson();
-      const rejected = await h.call("POST", "/auth/signup", { ...admin, confirmPassword: admin.password, role: "admin" });
-      assert.equal(rejected.status, 400);
-      assert.equal(rejected.json.error.code, "VALIDATION_ERROR");
-      assert.ok(rejected.json.error.details.some((d: Json) => d.path === "role"));
+      for (const role of ["receptionist", "doctor", "admin", "staff", "PATIENT"]) {
+        const person = newPerson();
+        const rejected = await h.call("POST", "/auth/signup", { ...person, confirmPassword: person.password, role });
+        assert.equal(rejected.status, 400, role);
+        assert.equal(rejected.json.error.code, "VALIDATION_ERROR");
+        assert.ok(rejected.json.error.details.some((d: Json) => d.path === "role"), role);
+        assert.ok(!rejected.text.includes("tokens"), `${role} got no session`);
+      }
       assert.equal(h.repo.accounts.size, before);
     });
 

@@ -61,6 +61,10 @@ describe("parseEnv", () => {
       DB_POOL_IDLE_TIMEOUT_MS: 30_000,
       DB_CONNECTION_TIMEOUT_MS: 10_000,
       CLINIC_TIMEZONE: "Asia/Kolkata",
+      COHERE_API_KEY: undefined,
+      COHERE_MODEL: "command-a-03-2025",
+      SUPABASE_URL: undefined,
+      SUPABASE_SERVICE_ROLE_KEY: undefined,
     });
     assert.ok(Object.isFrozen(env));
 
@@ -68,11 +72,40 @@ describe("parseEnv", () => {
     assert.equal(env.PORT, 3000);
   });
 
+  it("plan 49b: Storage settings are optional, set together, an https project URL and a key with no spaces", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
+    const env = parseEnv({ ...base, SUPABASE_URL: "https://proj.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "abc.def.ghi" });
+    assert.equal(env.SUPABASE_URL, "https://proj.supabase.co");
+    assert.equal(env.SUPABASE_SERVICE_ROLE_KEY, "abc.def.ghi");
+    const together = "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set together";
+    assert.deepEqual(issuesOf({ ...base, SUPABASE_URL: "https://proj.supabase.co" }), [together]);
+    assert.deepEqual(issuesOf({ ...base, SUPABASE_SERVICE_ROLE_KEY: "abc" }), [together]);
+    assert.deepEqual(issuesOf({ ...base, SUPABASE_URL: "http://proj.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "abc" }), [
+      "SUPABASE_URL must be the project URL, e.g. https://<project-ref>.supabase.co",
+    ]);
+    assert.deepEqual(issuesOf({ ...base, SUPABASE_URL: "https://proj.supabase.co/rest/v1", SUPABASE_SERVICE_ROLE_KEY: "abc" }), [
+      "SUPABASE_URL must be the project URL, e.g. https://<project-ref>.supabase.co",
+    ]);
+    assert.deepEqual(issuesOf({ ...base, SUPABASE_URL: "https://proj.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "a b" }), [
+      "SUPABASE_SERVICE_ROLE_KEY must not contain spaces",
+    ]);
+  });
+
   it("accepts an IANA CLINIC_TIMEZONE and rejects an unknown one", () => {
     const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CLINIC_TIMEZONE: "Asia/Dubai" });
     assert.equal(env.CLINIC_TIMEZONE, "Asia/Dubai");
     assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CLINIC_TIMEZONE: "Mars/Base" }), [
       "CLINIC_TIMEZONE must be an IANA time zone such as Asia/Kolkata",
+    ]);
+  });
+
+  it("plan 39e: Cohere key is optional; the model has a default and is checked", () => {
+    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, COHERE_API_KEY: " key-abc ", COHERE_MODEL: "command-r-08-2024" });
+    assert.equal(env.COHERE_API_KEY, "key-abc");
+    assert.equal(env.COHERE_MODEL, "command-r-08-2024");
+    assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, COHERE_API_KEY: "a b", COHERE_MODEL: "bad model!" }), [
+      "COHERE_API_KEY must not contain spaces",
+      "COHERE_MODEL must be a model name such as command-a-03-2025",
     ]);
   });
 

@@ -3,7 +3,8 @@ Free times come only from here and the database, never from Cohere. */
 import { minutesToTime, timeToMinutes } from "../../utils/clinic-time";
 import type { Slot } from "./doctors.types";
 
-/* On the clinic's current day, a slot starting within this many minutes is hidden. */
+/* On the clinic's current day, a slot must start strictly later than now + this many minutes.
+A slot exactly 15 minutes away is hidden (prompts/25 revision 2). */
 export const BOOKING_CUTOFF_MINUTES = 15;
 
 export type AvailabilityInput = {
@@ -14,7 +15,7 @@ export type AvailabilityInput = {
   onDayOff: boolean;
   /* Appointments on that date that still hold their time (not cancelled or rescheduled). */
   booked: { startTime: string; endTime: string }[];
-  /* The clinic's own calendar: if date === today, slots before nowMinutes + cut-off are hidden. */
+  /* The clinic's own calendar: if date === today, slots at or before nowMinutes + cut-off are hidden. */
   date: string;
   today: string;
   nowMinutes: number;
@@ -33,7 +34,7 @@ export function computeFreeSlots(input: AvailabilityInput): Slot[] {
     const blockEnd = timeToMinutes(block.endTime);
     for (let start = timeToMinutes(block.startTime); start + step <= blockEnd; start += step) {
       const end = start + step;
-      if (start < earliest) continue;
+      if (start <= earliest) continue;
       if (booked.some(([bStart, bEnd]) => start < bEnd && bStart < end)) continue;
       if (!byStart.has(start)) byStart.set(start, end);
     }

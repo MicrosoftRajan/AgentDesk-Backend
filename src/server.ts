@@ -3,6 +3,7 @@
 import { createServer, type Server } from "node:http";
 import { createApp, type AppDeps } from "./app";
 import { errorCode } from "./common/error-code";
+import { attachLiveServer, type LiveServer } from "./modules/live/live.server";
 import type { Env } from "./config/env";
 
 /* This code help the close the resource safely during the shutdown time of server */
@@ -15,6 +16,8 @@ const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 /* it stores the reference of HTTP Sever */
 let server: Server | undefined;
+/* The live WebSocket, closed first on shutdown so open sockets don't hold the server open. */
+let liveServer: LiveServer | undefined;
 /* This store the promise of shutdown sever process */
 let shutdownPromise: Promise<void> | undefined;
 
@@ -28,6 +31,16 @@ export function startServer(env: Env, cleanup: readonly CleanupTask[] = [], deps
 
   /* CreateServer() -> It creates the HTTP Server around App, createApp() -> it provide all the req dependencies need to create an Express App */
   server = createServer(createApp(deps));
+
+  /* The live WebSocket shares this server. It needs the auth settings to verify tokens. */
+  if (deps.live) {
+    if (!deps.auth) throw new Error("Live updates need auth settings to verify tokens");
+    liveServer = attachLiveServer(server, {
+      hub: deps.live.hub,
+      jwtSecret: deps.auth.settings.jwtSecret,
+      clock: deps.auth.clock,
+    });
+  }
 
   // Server Error
   server.on("error", (error: NodeJS.ErrnoException) => {
@@ -67,6 +80,13 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   shutdownPromise = (async () => {
     let exitCode = 0; // Successful Shutdown
+
+    try {
+      await liveServer?.close();
+    } catch (error) {
+      exitCode = 1;
+      console.error(`Live server close failed: ${errorCode(error)}`);
+    }
 
     try {
       await closeHttpServer();

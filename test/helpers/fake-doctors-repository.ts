@@ -18,9 +18,17 @@ export class FakeDoctorsRepository implements DoctorsRepository {
   readonly schedules: ScheduleFake[] = [];
   readonly daysOff: DayOffFake[] = [];
   readonly appointments: AppointmentFake[] = [];
+  /** profiles.id (the login's user ID) → doctors.id. */
+  readonly profileLinks = new Map<string, string>();
 
-  addDoctor(doctor: DoctorView) {
-    this.doctors.set(doctor.id, { ...doctor });
+  addDoctor(doctor: Omit<DoctorView, "avatarUrl"> & { avatarUrl?: string | null }, profileId?: string) {
+    this.doctors.set(doctor.id, { avatarUrl: null, ...doctor });
+    if (profileId) this.profileLinks.set(profileId, doctor.id);
+  }
+
+  async findDoctorByProfile(profileId: string) {
+    const id = this.profileLinks.get(profileId);
+    return id ? this.findDoctor(id) : undefined;
   }
 
   async listDoctors(filter: ListDoctorsFilter) {
@@ -67,6 +75,24 @@ export class FakeDoctorsRepository implements DoctorsRepository {
           !(RELEASED_STATUSES as readonly string[]).includes(a.status),
       )
       .map(({ startTime, endTime }) => ({ startTime, endTime }));
+  }
+
+  async listDaysOffInRange(doctorId: string, from: string, to: string) {
+    return this.daysOff
+      .filter((d) => d.doctorId === doctorId && d.startDate <= to && d.endDate >= from)
+      .map(({ startDate, endDate }) => ({ startDate, endDate }));
+  }
+
+  async listBookedInRange(doctorId: string, from: string, to: string) {
+    return this.appointments
+      .filter(
+        (a) =>
+          a.doctorId === doctorId &&
+          a.date >= from &&
+          a.date <= to &&
+          !(RELEASED_STATUSES as readonly string[]).includes(a.status),
+      )
+      .map(({ date, startTime, endTime }) => ({ date, startTime, endTime }));
   }
 
   async updateDoctor(id: string, patch: DoctorPatch) {

@@ -13,11 +13,47 @@ export type ErrorCode =
   | "RATE_LIMITED"
   | "NOT_FOUND"
   | "DOCTOR_NOT_FOUND"
+  | "DOCTOR_PROFILE_NOT_FOUND"
+  | "PATIENT_NOT_FOUND"
+  | "NOTIFICATION_NOT_FOUND"
+  | "PATIENT_EXISTS"
+  | "APPOINTMENT_NOT_FOUND"
+  | "SLOT_NOT_AVAILABLE"
+  | "APPOINTMENT_NOT_CHANGEABLE"
+  | "APPOINTMENT_STATUS_NOT_ALLOWED"
+  /* Plan 48b: the visit's prescription can't be changed now. */
+  | "PRESCRIPTION_LOCKED"
+  /* Plan 49b: medical record uploads. */
+  | "RECORD_NOT_FOUND"
+  | "RECORD_LIMIT_REACHED"
+  | "RECORD_NOT_PENDING"
+  | "UNSUPPORTED_FILE_TYPE"
+  | "FILE_MISMATCH"
+  | "STORAGE_UNAVAILABLE"
+  | "STORAGE_FAILED"
   | "PAYLOAD_TOO_LARGE"
+  | "AI_UNAVAILABLE"
+  | "AI_SUMMARY_FAILED"
+  /* Plan 40: staff accounts. */
+  | "STAFF_NOT_FOUND"
+  | "SELF_ROLE_CHANGE"
+  | "LAST_ADMIN"
+  | "ROLE_CHANGE_NOT_ALLOWED"
+  | "INVITE_NOT_PENDING"
+  /* Plan 55b: change requests. */
+  | "CHANGE_REQUEST_EXISTS"
+  | "CHANGE_REQUEST_NOT_FOUND"
+  | "CHANGE_REQUEST_NOT_OPEN"
+  | "REPLACEMENT_NOT_ELIGIBLE"
+  | "SAME_SLOT"
+  | "PROPOSAL_UNAVAILABLE"
   | "INTERNAL_SERVER_ERROR";
 
 
 export type ErrorDetail = { path: string; rule: string }; // where the exact error happens and define the error format
+
+/* Other free times offered with SLOT_NOT_AVAILABLE, so the app can rebook in one tap. */
+export type SlotAlternative = { startTime: string; endTime: string };
 
 export class AppError extends Error { // Custom Error Class to extend JS Error Class
   constructor(
@@ -25,6 +61,7 @@ export class AppError extends Error { // Custom Error Class to extend JS Error C
     readonly code: ErrorCode,
     message: string,
     readonly details?: ErrorDetail[],
+    readonly alternatives?: SlotAlternative[],
   ) {
     super(message);
     this.name = "AppError";
@@ -33,8 +70,12 @@ export class AppError extends Error { // Custom Error Class to extend JS Error C
 
 const meta = () => ({ timestamp: new Date().toISOString() }); // create the current timestamp everytime when backend send the response
 
-export function errorBody(code: ErrorCode, message: string, details?: ErrorDetail[]) {
-  return { success: false as const, error: { code, message, ...(details ? { details } : {}) }, meta: meta() };
+export function errorBody(code: ErrorCode, message: string, details?: ErrorDetail[], alternatives?: SlotAlternative[]) {
+  return {
+    success: false as const,
+    error: { code, message, ...(details ? { details } : {}), ...(alternatives ? { alternatives } : {}) },
+    meta: meta(),
+  };
 }
 
 export function sendData(res: Response, status: number, data: unknown): void {
@@ -42,5 +83,5 @@ export function sendData(res: Response, status: number, data: unknown): void {
 }
 
 export function sendError(res: Response, error: AppError): void {
-  res.status(error.status).json(errorBody(error.code, error.message, error.details));
+  res.status(error.status).json(errorBody(error.code, error.message, error.details, error.alternatives));
 }

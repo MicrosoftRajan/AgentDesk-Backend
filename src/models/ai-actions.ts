@@ -1,7 +1,8 @@
-import { index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { check, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { appointments } from "./appointments";
 import { createdAt, updatedAt } from "./columns";
 import { doctors } from "./doctors";
+import { sql } from "drizzle-orm";
 import { actionStatus, actionType } from "./enums";
 import { patients } from "./patients";
 import { profiles } from "./profiles";
@@ -28,6 +29,8 @@ export const aiActions = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    /* Plan 39a (sql/004): AI cards stay limited to the booking actions. */
+    check("ai_actions_booking_actions_only", sql`${t.actionType} in ('book', 'reschedule', 'cancel')`),
     index("idx_ai_actions_status").on(t.status),
     index("idx_ai_actions_requested_by").on(t.requestedBy),
     index("idx_ai_actions_doctor").on(t.doctorId),

@@ -2,8 +2,14 @@ import type { EmailMessage } from "../../services/email.service";
 
 export type LinkSettings = { frontendUrl: string | undefined; appScheme: string };
 
-export function buildAuthLink(settings: LinkSettings, path: "reset-password" | "verify-email", token: string): string {
-  const query = `token=${encodeURIComponent(token)}`;
+export function buildAuthLink(
+  settings: LinkSettings,
+  path: "reset-password" | "verify-email",
+  token: string,
+  options: { invite?: boolean } = {},
+): string {
+  // invite=1 (plan 40) only changes the screen's wording to "Set your password"; the token does the work.
+  const query = `token=${encodeURIComponent(token)}${options.invite ? "&invite=1" : ""}`;
   return settings.frontendUrl ? `${settings.frontendUrl}/${path}?${query}` : `${settings.appScheme}://${path}?${query}`;
 }
 
@@ -33,6 +39,19 @@ export function verificationEmail(to: string, link: string): EmailMessage {
     to,
     subject: "Verify your email for AgentDesk",
     html: layout("Verify your email", intro, "Verify email", link, footer),
+    text: `AgentDesk\n\n${intro}\n\n${link}\n\n${footer}\n`,
+  };
+}
+
+/* Plan 40: an admin added this person as staff. The name, role and inviter are left out on purpose. */
+export function staffInvitationEmail(to: string, link: string): EmailMessage {
+  const intro =
+    "An administrator added you to your clinic's AgentDesk team. Set a password to sign in. The link works once and expires in 72 hours.";
+  const footer = "If you weren't expecting this, you can ignore this email. No one can sign in until a password is set.";
+  return {
+    to,
+    subject: "You've been invited to AgentDesk",
+    html: layout("Set your password", intro, "Set password", link, footer),
     text: `AgentDesk\n\n${intro}\n\n${link}\n\n${footer}\n`,
   };
 }
