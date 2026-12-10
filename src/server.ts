@@ -39,6 +39,8 @@ export function startServer(env: Env, cleanup: readonly CleanupTask[] = [], deps
       hub: deps.live.hub,
       jwtSecret: deps.auth.settings.jwtSecret,
       clock: deps.auth.clock,
+      // Plan 64: the same list CORS uses in app.ts.
+      allowedOrigins: deps.allowedOrigins,
     });
   }
 

@@ -120,6 +120,12 @@ describe("live updates: connection checks", () => {
     await native.opened;
   });
 
+  it("plan 64: accepts an extra origin passed in allowedOrigins, and still refuses others", async () => {
+    const { url } = await startLive({ allowedOrigins: ["http://localhost:8081", "http://192.168.1.7:8081"] });
+    await connect(url, { Origin: "http://192.168.1.7:8081" }).opened;
+    assert.equal(await connect(url, { Origin: "http://192.168.1.8:8081" }).rejected, 403);
+  });
+
   it("refuses upgrades over the per-IP limit with 429", async () => {
     const { url } = await startLive({ upgradeLimit: { windowMs: 60_000, limit: 2 } });
     await connect(url).opened;

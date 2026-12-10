@@ -20,6 +20,9 @@ export type Env = Readonly<{
   503 ("not available yet"). Server only: the service-role key never goes to the app or a log. */
   SUPABASE_URL: string | undefined;
   SUPABASE_SERVICE_ROLE_KEY: string | undefined;
+  /* Plan 64. Optional: extra browser origins that CORS and the live WebSocket accept, on top of the
+  fixed list in common/cors.ts, e.g. the web app opened from a phone on the home Wi-Fi. Empty when unset. */
+  EXTRA_WEB_ORIGINS: readonly string[];
 }>;
 
 type Source = Record<string, string | undefined>;
@@ -88,6 +91,18 @@ export function parseEnv(source: Source): Env {
     issues.push("SUPABASE_SERVICE_ROLE_KEY must not contain spaces");
   }
 
+  // Plan 64: comma-separated origins such as http://192.168.1.7:8081. Each must be a bare origin.
+  const EXTRA_WEB_ORIGINS: string[] = [];
+  const extraOrigins = (read("EXTRA_WEB_ORIGINS") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+  for (const entry of extraOrigins) {
+    const origin = toWebOrigin(entry);
+    if (origin === undefined) {
+      issues.push("EXTRA_WEB_ORIGINS must be a comma-separated list of http:// or https:// origins with no path, e.g. http://192.168.1.7:8081");
+      break;
+    }
+    if (!EXTRA_WEB_ORIGINS.includes(origin)) EXTRA_WEB_ORIGINS.push(origin);
+  }
+
   const DATABASE_URL = read("DATABASE_URL");
   if (DATABASE_URL === undefined) {
     issues.push("DATABASE_URL is required");
@@ -122,7 +137,22 @@ export function parseEnv(source: Source): Env {
     COHERE_MODEL,
     SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY,
+    EXTRA_WEB_ORIGINS: Object.freeze(EXTRA_WEB_ORIGINS),
   });
+}
+
+/* Plan 64. A browser Origin header is scheme://host[:port] with nothing after it. Returns that
+normalised form, or undefined for anything else (a path, query, credentials, "*", or another scheme). */
+function toWebOrigin(value: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) return undefined;
+  return url.origin;
 }
 
 // Related to Loging Part

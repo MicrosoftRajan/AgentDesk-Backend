@@ -57,6 +57,8 @@ export type AppDeps = {
   favourites?: Omit<FavouritesServiceDeps, "live">;
   /* Plan 55b: visit change requests. The live hub comes from `live`, like appointments. */
   changeRequests?: Omit<ChangeRequestsServiceDeps, "live">;
+  /* Plan 64: browser origins for CORS and the live WebSocket. Defaults to ALLOWED_ORIGINS. */
+  allowedOrigins?: readonly string[];
 };
 
 export function createApp(deps: AppDeps = {}): Express {
@@ -70,7 +72,7 @@ export function createApp(deps: AppDeps = {}): Express {
 
   app.use(
     cors({
-      origin: [...ALLOWED_ORIGINS],
+      origin: [...(deps.allowedOrigins ?? ALLOWED_ORIGINS)],
       methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Authorization", "Content-Type"],
     }),
