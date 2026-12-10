@@ -1,0 +1,14 @@
+**/.env*
+**/certs
+**/*.pem
+**/*.key
+**/*.crt
+**/node_modules
+**/dist
+**/.git
+docs
+prompts
+postman
+frontend/**
+!frontend/package.json
+!frontend/packages/*/package.json

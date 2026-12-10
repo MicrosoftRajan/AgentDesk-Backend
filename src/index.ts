@@ -18,6 +18,7 @@ import { createDrizzleMedicalRecordsRepository } from "./modules/medical-records
 import { createMedicalRecordsService } from "./modules/medical-records/medical-records.service";
 import { createSupabaseStorage, unavailableStorage } from "./modules/medical-records/medical-records.storage";
 import { startServer } from "./server";
+import { withExtraOrigins } from "./common/cors";
 import { createResendSender } from "./services/email.service";
 import { createCohereSummarizer } from "./services/cohere";
 import { createDrizzleSummaryAuditRepository } from "./modules/ai/summary-audit.repository";
@@ -140,6 +141,8 @@ startServer(env, [{ name: "database pool", run: database.close }], {
   // Plan 54: needs sql/009 applied; until then these routes fail with a database error.
   favourites: { repo: createDrizzleFavouritesRepository(database.db) },
   live: { hub: createLiveHub() },
+  // Plan 64: the fixed web origins plus EXTRA_WEB_ORIGINS, for CORS and the live WebSocket.
+  allowedOrigins: withExtraOrigins(env.EXTRA_WEB_ORIGINS),
   // Plan 40: staff accounts. Invitation emails use the same sender and link settings as auth.
   staff: {
     repo: createDrizzleStaffRepository(database.db),

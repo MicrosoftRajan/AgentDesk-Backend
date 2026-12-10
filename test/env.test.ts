@@ -65,11 +65,31 @@ describe("parseEnv", () => {
       COHERE_MODEL: "command-a-03-2025",
       SUPABASE_URL: undefined,
       SUPABASE_SERVICE_ROLE_KEY: undefined,
+      EXTRA_WEB_ORIGINS: [],
     });
     assert.ok(Object.isFrozen(env));
 
     assert.equal(Reflect.set(env, "PORT", 1), false);
     assert.equal(env.PORT, 3000);
+  });
+
+  it("plan 64: EXTRA_WEB_ORIGINS is optional and keeps only bare http(s) origins, normalised and de-duplicated", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
+    assert.deepEqual(parseEnv(base).EXTRA_WEB_ORIGINS, []);
+    assert.deepEqual(parseEnv({ ...base, EXTRA_WEB_ORIGINS: "  " }).EXTRA_WEB_ORIGINS, []);
+
+    const env = parseEnv({
+      ...base,
+      EXTRA_WEB_ORIGINS: " http://192.168.1.7:8081 , HTTP://192.168.1.7:8081/, https://app.example.com ,",
+    });
+    assert.deepEqual(env.EXTRA_WEB_ORIGINS, ["http://192.168.1.7:8081", "https://app.example.com"]);
+    assert.ok(Object.isFrozen(env.EXTRA_WEB_ORIGINS));
+
+    const message =
+      "EXTRA_WEB_ORIGINS must be a comma-separated list of http:// or https:// origins with no path, e.g. http://192.168.1.7:8081";
+    for (const bad of ["*", "192.168.1.7:8081", "ftp://192.168.1.7", "http://192.168.1.7:8081/app", "http://a.com?x=1", "http://u:p@a.com", "http://ok.com, nope"]) {
+      assert.deepEqual(issuesOf({ ...base, EXTRA_WEB_ORIGINS: bad }), [message], bad);
+    }
   });
 
   it("plan 49b: Storage settings are optional, set together, an https project URL and a key with no spaces", () => {

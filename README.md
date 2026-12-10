@@ -51,6 +51,29 @@ npm run build
 npm start
 ```
 
+### Run with Docker
+
+From the repository root (plans 62 and 63). The image holds only `dist/` and production packages. `backend/.env` is passed in when the container starts, and `backend/certs/` is mounted read-only. Neither is copied into the image.
+
+```bash
+docker compose up -d --build backend
+docker compose ps
+docker compose logs -f backend
+docker compose down
+```
+
+The image runs with `NODE_ENV=production`, so `FRONTEND_URL` is required: `https://…`, or `http://localhost:8081` on this Mac.
+
+### Browser origins
+
+CORS and the live WebSocket accept browser calls from `http://localhost:8081` and `http://127.0.0.1:8081`. To add more, for example the web app opened from a phone on the same Wi-Fi, set `EXTRA_WEB_ORIGINS` in `backend/.env` (plan 64):
+
+```bash
+EXTRA_WEB_ORIGINS=http://192.168.1.7:8081
+```
+
+Use comma-separated origins with no path. The backend refuses to start if one is malformed. Native apps send no `Origin`, so they never need this.
+
 ## Check it
 
 Health does not touch the database:
