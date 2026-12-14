@@ -58,7 +58,7 @@ Dependencies are passed in through `createApp(deps)` in [`src/app.ts`](src/app.t
 Every request passes these checks in order. The handler runs only if all of them pass:
 
 1. **Helmet** security headers
-2. **CORS**: `http://localhost:8081`, `http://127.0.0.1:8081`, plus anything in `EXTRA_WEB_ORIGINS`
+2. **CORS**: only the origins listed in `CORS_ALLOWED_ORIGINS`
 3. **Rate limit**: 100 requests per minute per client (auth routes add tighter limits of their own)
 4. **JSON body** limit of 100 KB
 5. **Login token**: HS256 JWT (`requireAuth`)
@@ -482,7 +482,7 @@ Fill in `.env`. **Never commit it.** Every variable is described in [`.env.examp
 | `AI_PATIENT_ASSISTANT` | `1` opens the patient assistant. Default `0` (`403 AI_SURFACE_NOT_AVAILABLE`). |
 | `HF_TOKEN`, `HF_MODEL`, `HF_BASE_URL`, `HF_CAPABILITIES` | Eval and `hf:verify` only. The server doesn't use them. Prefer exporting them in your shell. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Medical-record file storage (optional; set both or neither) |
-| `EXTRA_WEB_ORIGINS` | Extra browser origins, comma-separated |
+| `CORS_ALLOWED_ORIGINS` | **Required.** Browser origins for CORS and the live WebSocket, comma-separated, no path, never `*` |
 
 `PORT` defaults to 3000. Access tokens last 15 minutes and refresh tokens 30 days.
 
@@ -507,11 +507,16 @@ docker compose down
 
 ### Browser origins
 
-Native apps send no `Origin`. To use the web app from a phone on the same Wi-Fi:
+`CORS_ALLOWED_ORIGINS` is the only list (plan 75). There is no built-in default: if it is missing or empty, the server refuses to start. Native apps send no `Origin`, so they don't need an entry.
 
 ```bash
-EXTRA_WEB_ORIGINS=http://192.168.1.7:8081
+# Local development
+CORS_ALLOWED_ORIGINS=http://localhost:8081,http://127.0.0.1:8081
+# Deployed: your real web origin(s)
+CORS_ALLOWED_ORIGINS=https://app.example.com
 ```
+
+To test the web app from a phone on the same Wi-Fi, add `http://<mac-lan-ip>:8081` in your local `.env` only. Never add it to a deployed configuration. The old `EXTRA_WEB_ORIGINS` variable is refused at startup.
 
 ## Check it
 

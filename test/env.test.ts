@@ -8,6 +8,8 @@ const BACKEND = path.resolve(__dirname, "..");
 const CA = path.join(__dirname, "fixtures", "test-ca.crt");
 const SECRET = "Sup3rS3cretPw";
 const VALID_URL = `postgresql://agentdesk_app.abcdref:${SECRET}@aws-0-ap-south-1.pooler.supabase.com:5432/postgres`;
+const CORS = "http://localhost:8081";
+const CORS_REQUIRED = "CORS_ALLOWED_ORIGINS is required: a comma-separated list of browser origins, e.g. http://localhost:8081";
 
 function issuesOf(source: Record<string, string>): string[] {
   try {
@@ -31,7 +33,7 @@ function run(args: string[], extraEnv: Record<string, string> = {}) {
 describe("parseEnv", () => {
   it("can be called with {} without terminating the process", () => {
     assert.throws(() => parseEnv({}), EnvValidationError);
-    assert.deepEqual(issuesOf({}), ["DATABASE_URL is required", "DATABASE_CA_CERT_PATH is required"]);
+    assert.deepEqual(issuesOf({}), [CORS_REQUIRED, "DATABASE_URL is required", "DATABASE_CA_CERT_PATH is required"]);
   });
 
   it("reports multiple invalid values together", () => {
@@ -41,6 +43,7 @@ describe("parseEnv", () => {
       DB_CONNECTION_TIMEOUT_MS: "0",
       DATABASE_URL: `${VALID_URL}?sslmode=require`,
       DATABASE_CA_CERT_PATH: "does/not/exist.crt",
+      CORS_ALLOWED_ORIGINS: CORS,
     });
     assert.deepEqual(issues, [
       "PORT must be a whole number from 1 to 65535",
@@ -52,7 +55,7 @@ describe("parseEnv", () => {
   });
 
   it("returns a frozen configuration with defaults for valid input", () => {
-    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA });
+    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS });
     assert.deepEqual(env, {
       PORT: 3000,
       DATABASE_URL: VALID_URL,
@@ -66,7 +69,7 @@ describe("parseEnv", () => {
       AI_PATIENT_ASSISTANT: false,
       SUPABASE_URL: undefined,
       SUPABASE_SERVICE_ROLE_KEY: undefined,
-      EXTRA_WEB_ORIGINS: [],
+      CORS_ALLOWED_ORIGINS: ["http://localhost:8081"],
     });
     assert.ok(Object.isFrozen(env));
 
@@ -74,27 +77,63 @@ describe("parseEnv", () => {
     assert.equal(env.PORT, 3000);
   });
 
-  it("plan 64: EXTRA_WEB_ORIGINS is optional and keeps only bare http(s) origins, normalised and de-duplicated", () => {
+  it("plan 75: CORS_ALLOWED_ORIGINS accepts one origin", () => {
     const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
-    assert.deepEqual(parseEnv(base).EXTRA_WEB_ORIGINS, []);
-    assert.deepEqual(parseEnv({ ...base, EXTRA_WEB_ORIGINS: "  " }).EXTRA_WEB_ORIGINS, []);
+    assert.deepEqual(parseEnv({ ...base, CORS_ALLOWED_ORIGINS: "https://app.example.com" }).CORS_ALLOWED_ORIGINS, [
+      "https://app.example.com",
+    ]);
+  });
 
+  it("plan 75: CORS_ALLOWED_ORIGINS splits on commas, trims, drops empties, normalises and de-duplicates", () => {
     const env = parseEnv({
-      ...base,
-      EXTRA_WEB_ORIGINS: " http://192.168.1.7:8081 , HTTP://192.168.1.7:8081/, https://app.example.com ,",
+      DATABASE_URL: VALID_URL,
+      DATABASE_CA_CERT_PATH: CA,
+      CORS_ALLOWED_ORIGINS: "  http://localhost:8081 ,, HTTP://LOCALHOST:8081/ ,https://app.example.com,  https://app.example.com:443 , ",
     });
-    assert.deepEqual(env.EXTRA_WEB_ORIGINS, ["http://192.168.1.7:8081", "https://app.example.com"]);
-    assert.ok(Object.isFrozen(env.EXTRA_WEB_ORIGINS));
+    assert.deepEqual(env.CORS_ALLOWED_ORIGINS, ["http://localhost:8081", "https://app.example.com"]);
+    assert.ok(Object.isFrozen(env.CORS_ALLOWED_ORIGINS));
+  });
 
+  it("plan 75: CORS_ALLOWED_ORIGINS is required; missing or empty refuses to start", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
+    assert.deepEqual(issuesOf(base), [CORS_REQUIRED]);
+    for (const empty of ["", "   ", " , ,, "]) assert.deepEqual(issuesOf({ ...base, CORS_ALLOWED_ORIGINS: empty }), [CORS_REQUIRED], empty);
+  });
+
+  it("plan 75: CORS_ALLOWED_ORIGINS refuses wildcards, non-web schemes and anything that is not a bare origin", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
     const message =
-      "EXTRA_WEB_ORIGINS must be a comma-separated list of http:// or https:// origins with no path, e.g. http://192.168.1.7:8081";
-    for (const bad of ["*", "192.168.1.7:8081", "ftp://192.168.1.7", "http://192.168.1.7:8081/app", "http://a.com?x=1", "http://u:p@a.com", "http://ok.com, nope"]) {
-      assert.deepEqual(issuesOf({ ...base, EXTRA_WEB_ORIGINS: bad }), [message], bad);
+      "CORS_ALLOWED_ORIGINS must be a comma-separated list of http:// or https:// origins with no path, e.g. https://app.example.com";
+    for (const bad of [
+      "*",
+      "http://localhost:8081,*",
+      "https://*.example.com",
+      "localhost:8081",
+      "ftp://example.com",
+      "exp://localhost:8081",
+      "agentdesk://",
+      "http://localhost:8081/app",
+      "http://a.com?x=1",
+      "http://a.com#x",
+      "http://u:p@a.com",
+      "http://ok.com, nope",
+      "null",
+    ]) {
+      assert.deepEqual(issuesOf({ ...base, CORS_ALLOWED_ORIGINS: bad }), [message], bad);
     }
   });
 
+  it("plan 75: a leftover EXTRA_WEB_ORIGINS is refused, not merged", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS };
+    assert.deepEqual(issuesOf({ ...base, EXTRA_WEB_ORIGINS: "https://app.example.com" }), [
+      "EXTRA_WEB_ORIGINS was replaced by CORS_ALLOWED_ORIGINS; move its origins there",
+    ]);
+    // Blank counts as unset, like every other variable.
+    assert.deepEqual(parseEnv({ ...base, EXTRA_WEB_ORIGINS: "  " }).CORS_ALLOWED_ORIGINS, ["http://localhost:8081"]);
+  });
+
   it("plan 49b: Storage settings are optional, set together, an https project URL and a key with no spaces", () => {
-    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS };
     const env = parseEnv({ ...base, SUPABASE_URL: "https://proj.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "abc.def.ghi" });
     assert.equal(env.SUPABASE_URL, "https://proj.supabase.co");
     assert.equal(env.SUPABASE_SERVICE_ROLE_KEY, "abc.def.ghi");
@@ -113,25 +152,25 @@ describe("parseEnv", () => {
   });
 
   it("accepts an IANA CLINIC_TIMEZONE and rejects an unknown one", () => {
-    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CLINIC_TIMEZONE: "Asia/Dubai" });
+    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, CLINIC_TIMEZONE: "Asia/Dubai" });
     assert.equal(env.CLINIC_TIMEZONE, "Asia/Dubai");
-    assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CLINIC_TIMEZONE: "Mars/Base" }), [
+    assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, CLINIC_TIMEZONE: "Mars/Base" }), [
       "CLINIC_TIMEZONE must be an IANA time zone such as Asia/Kolkata",
     ]);
   });
 
   it("plan 39e: Cohere key is optional; the model has a default and is checked", () => {
-    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, COHERE_API_KEY: " key-abc ", COHERE_MODEL: "command-r-08-2024" });
+    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, COHERE_API_KEY: " key-abc ", COHERE_MODEL: "command-r-08-2024" });
     assert.equal(env.COHERE_API_KEY, "key-abc");
     assert.equal(env.COHERE_MODEL, "command-r-08-2024");
-    assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, COHERE_API_KEY: "a b", COHERE_MODEL: "bad model!" }), [
+    assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, COHERE_API_KEY: "a b", COHERE_MODEL: "bad model!" }), [
       "COHERE_API_KEY must not contain spaces",
       "COHERE_MODEL must be a model name such as command-a-03-2025",
     ]);
   });
 
   it("plan 70g: AI_PATIENT_ASSISTANT is on only for exactly 1", () => {
-    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS };
     assert.equal(parseEnv(base).AI_PATIENT_ASSISTANT, false);
     assert.equal(parseEnv({ ...base, AI_PATIENT_ASSISTANT: "0" }).AI_PATIENT_ASSISTANT, false);
     assert.equal(parseEnv({ ...base, AI_PATIENT_ASSISTANT: "1" }).AI_PATIENT_ASSISTANT, true);
@@ -139,7 +178,7 @@ describe("parseEnv", () => {
   });
 
   it("resolves a relative CA path from backend/", () => {
-    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: "test/fixtures/test-ca.crt" });
+    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: "test/fixtures/test-ca.crt", CORS_ALLOWED_ORIGINS: CORS });
     assert.equal(env.DATABASE_CA_CERT_PATH, CA);
   });
 
@@ -147,7 +186,7 @@ describe("parseEnv", () => {
     for (const user of ["postgres", "postgres.abcdref", "supabase_admin.abcdref"]) {
       const issues = issuesOf({
         DATABASE_URL: VALID_URL.replace("agentdesk_app.abcdref", user),
-        DATABASE_CA_CERT_PATH: CA,
+        DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS,
       });
       assert.deepEqual(issues, ["DATABASE_URL must use the restricted runtime role, not a privileged role"]);
     }
@@ -155,9 +194,9 @@ describe("parseEnv", () => {
 
   it("never puts secret values in error messages", () => {
     const sources = [
-      { DATABASE_URL: `not a url ${SECRET}`, DATABASE_CA_CERT_PATH: CA },
-      { DATABASE_URL: `${VALID_URL}?sslmode=disable`, DATABASE_CA_CERT_PATH: CA },
-      { DATABASE_URL: VALID_URL.replace("agentdesk_app", "postgres"), DATABASE_CA_CERT_PATH: CA },
+      { DATABASE_URL: `not a url ${SECRET}`, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS },
+      { DATABASE_URL: `${VALID_URL}?sslmode=disable`, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS },
+      { DATABASE_URL: VALID_URL.replace("agentdesk_app", "postgres"), DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS },
       { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: path.join(__dirname, "env.test.ts") },
     ];
     for (const source of sources) {
@@ -251,6 +290,7 @@ describe("module and startup behaviour", () => {
     assert.match(result.stderr, /PORT must be a whole number/);
     assert.match(result.stderr, /DATABASE_URL must not contain SSL parameters/);
     assert.match(result.stderr, /DATABASE_CA_CERT_PATH is required/);
+    assert.match(result.stderr, /CORS_ALLOWED_ORIGINS is required/);
     assert.ok(!result.stdout.includes("API listening"));
     assert.ok(!(result.stdout + result.stderr).includes(SECRET));
   });

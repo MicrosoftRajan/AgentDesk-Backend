@@ -4,7 +4,6 @@ import cors from "cors";
 import express, { type Express } from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
-import { ALLOWED_ORIGINS } from "./common/cors";
 import { errorHandler, notFoundHandler } from "./common/error-handler";
 import { createAuthMiddleware } from "./middleware/authenticate";
 import { createAuthRouter, type AuthRateLimits } from "./modules/auth/auth.routes";
@@ -69,7 +68,8 @@ export type AppDeps = {
   /* Plan 70d-2: actions is the approval-card store; cards are approved through the appointments
   repository's writer, so an approved card is saved and announced exactly like a direct change. */
   assistant?: Omit<AssistantDeps, "readerFor" | "timeZone"> & { actions?: ActionsRepository };
-  /* Plan 64: browser origins for CORS and the live WebSocket. Defaults to ALLOWED_ORIGINS. */
+  /* Plan 75: browser origins for CORS and the live WebSocket, from CORS_ALLOWED_ORIGINS. Without a
+  list no browser origin is allowed; requests with no Origin (native apps) are unaffected. */
   allowedOrigins?: readonly string[];
 };
 
@@ -84,7 +84,7 @@ export function createApp(deps: AppDeps = {}): Express {
 
   app.use(
     cors({
-      origin: [...(deps.allowedOrigins ?? ALLOWED_ORIGINS)],
+      origin: [...(deps.allowedOrigins ?? [])],
       methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Authorization", "Content-Type"],
     }),
