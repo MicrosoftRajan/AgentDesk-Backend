@@ -92,20 +92,238 @@ The two AI jobs start only when the AI tables from migration 011 exist.
 
 ---
 
+## AI high-level architecture
+
+### Design principles
+
+1. **The AI parses and plans. It never executes.** The model turns a message into a structured decision: an intent, entities, and the next step. Server code decides what runs, and only a person's tap on a dedicated endpoint changes a record.
+2. **The server writes every word the user sees.** Replies come from templates in English, Hindi, or Hinglish, filled with verified data. The model has no free-text output, so it can never say "booked" when nothing was booked.
+3. **The model sees handles, not data.** It sees `P1`, `D1`, `A1`, and `S1`, never database IDs, phone numbers, emails, dates of birth, or notes.
+4. **AI changes follow the same rules as manual ones.** AI reads go through the existing services, and AI writes go through the existing appointment writer, so every access check and slot check still runs.
+5. **The provider can be swapped, and Cohere is the default.** One interface sits in front of every model. A switch needs a passing eval and explicit approval.
+6. **Nothing personal stays on the device or in logs.** The transcript lives in app memory only. The server stores workflow state (step, intent, handles), never message text, and deletes it after 24 hours.
+
+### System context
+
+```mermaid
+flowchart LR
+  subgraph Users
+    R[Receptionist / Admin]
+    P[Patient]
+    D[Doctor]
+  end
+  subgraph App["Expo app (iOS · Android · Web)"]
+    SA[Staff Ask AI layer]
+    AP[Approvals / My requests]
+    PA[Patient assistant screen]
+    DS[Doctor Ask AI summary]
+    BK[Existing booking sheets]
+  end
+  subgraph Server["Express API (trust boundary)"]
+    GW[Guards: CORS → rate limit → JWT → role → zod]
+    AIM[AI module]
+    DOM[Domain services<br/>patients · doctors · appointments]
+    WR[Appointment writer]
+    LIVE[Live hub]
+  end
+  LLM[LLM provider<br/>Cohere · default]
+  DB[(Supabase Postgres)]
+
+  R --> SA & AP
+  P --> PA & BK
+  D --> DS
+  SA & AP & PA & DS & BK -- HTTPS + Bearer --> GW
+  GW --> AIM & DOM
+  AIM -- redacted, handle-only prompt --> LLM
+  AIM -- read tools --> DOM
+  AIM -- approved card --> WR
+  BK --> WR
+  DOM & WR --> DB
+  AIM --> DB
+  WR -- after commit --> LIVE -- WebSocket --> App
+```
+
+**Trust boundary:** only this server talks to the model and to the database. The app holds no AI key and makes no database connection.
+
+### Six layers
+
+```mermaid
+flowchart TB
+  subgraph L1["1 · Experience (frontend)"]
+    direction LR
+    F1[Assistant UIs<br/>staff · patient]
+    F2[Draft cards · Confirm · Approvals]
+    F3[Live session client<br/>in-memory transcript]
+  end
+  subgraph L2["2 · AI API (modules/ai)"]
+    direction LR
+    A1[Conversations API]
+    A2[Approval cards API]
+    A3[Patient summary API]
+  end
+  subgraph L3["3 · Orchestration"]
+    direction LR
+    O1[Normalizer<br/>language · dates · times]
+    O2[Orchestrator loop<br/>≤ 4 model rounds]
+    O3[Decision engine<br/>pure code]
+    O4[Reply templates<br/>en · hi · hinglish]
+  end
+  subgraph L4["4 · Tools"]
+    direction LR
+    T1[Registry + role allow-list]
+    T2[Handle table<br/>P/D/A/S ↔ real IDs]
+    T3[5 read tools]
+    T4[3 draft tools]
+  end
+  subgraph L5["5 · Model gateway (services/llm)"]
+    direction LR
+    M1[LlmProvider interface]
+    M2[Resilience<br/>deadline · retry · circuit breaker]
+    M3[Cohere adapter]
+    M4[Hugging Face adapter<br/>eval only]
+  end
+  subgraph L6["6 · Domain & data"]
+    direction LR
+    D1[Existing services + free-slot engine]
+    D2[Appointment writer<br/>one transaction + history]
+    D3[(ai_conversations · ai_requests<br/>ai_actions · ai_summary_requests)]
+  end
+  L1 --> L2 --> L3
+  L3 --> L4 --> L6
+  L3 --> L5
+  L2 --> L6
+```
+
+| Layer | Responsibility | Key code |
+|---|---|---|
+| 1 · Experience | Shows answers, choices, and draft cards. Keeps the transcript in memory only. | Frontend repo: `src/shared/assistant/`, `src/features/staff/assistant/`, `src/features/patients/assistant/` |
+| 2 · AI API | Auth-guarded routes under `/api/v1/ai`, ownership checks, `Cache-Control: no-store` | [`assistant.routes.ts`](src/modules/ai/assistant.routes.ts), [`actions.routes.ts`](src/modules/ai/actions.routes.ts) |
+| 3 · Orchestration | Normalizes input, calls the model, decides the next step, builds the reply | [`assistant.service.ts`](src/modules/ai/assistant.service.ts), [`assistant.normalize.ts`](src/modules/ai/assistant.normalize.ts), [`assistant.decision.ts`](src/modules/ai/assistant.decision.ts), [`assistant.replies.ts`](src/modules/ai/assistant.replies.ts) |
+| 4 · Tools | Lists the tools, limits them by role, maps handles to real records | [`tools/`](src/modules/ai/tools) |
+| 5 · Model gateway | Hides which provider is used. Validates JSON, handles timeouts, retries, and outages. | [`services/llm/`](src/services/llm) |
+| 6 · Domain & data | Applies the existing business rules, computes free slots, writes in one transaction, and keeps the audit tables | `modules/appointments`, `modules/doctors`, [`sql/011-ai-assistant.sql`](sql/011-ai-assistant.sql) |
+
+### One message, end to end
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as User
+  participant App
+  participant API as AI API
+  participant ORC as Orchestrator
+  participant LLM as LLM provider
+  participant T as Read tools / services
+  participant DB as Postgres
+
+  U->>App: "Kal 4 baje Dr Mehta free hai?"
+  App->>API: POST /ai/conversations/:id/messages
+  API->>ORC: caller (from JWT) + text
+  ORC->>ORC: normalize: kal → date, 4 baje → 16:00, lang = hinglish
+  ORC->>DB: load conversation state (owner + version)
+  loop up to 4 rounds
+    ORC->>LLM: role prompt + handles + state
+    LLM-->>ORC: envelope {intent, entities, next}
+    ORC->>ORC: decision engine: read / fill / retry / refuse / settle
+    ORC->>T: search_doctors → D1, check_free_times(D1) → S1..Sn
+    T->>DB: existing queries, existing access checks
+  end
+  ORC->>DB: save state (version+1), ai_requests metrics (no text)
+  ORC-->>App: template reply + choices (handles)
+  App-->>U: answer / question / draft card
+```
+
+### From draft to saved change
+
+There are two paths. Neither lets the model change a record.
+
+```mermaid
+flowchart LR
+  DR[Verified draft<br/>propose_booking / reschedule / cancel]
+  DR -->|staff| TK[Signed draft token<br/>10 min, version-bound]
+  TK --> CARD[POST /ai/actions<br/>pending card · 30 min expiry]
+  CARD --> ADM{Admin<br/>not the sender}
+  ADM -->|approve| W[Writer: recheck slot →<br/>appointment + history + card<br/>in ONE transaction]
+  ADM -->|reject| X[Card rejected<br/>nothing changes]
+  CARD -->|no decision| EXP[Sweeper marks expired]
+  DR -->|patient| CF[Patient taps Confirm]
+  CF --> API[Normal appointment API<br/>same as manual flow]
+  API --> W2[Writer: recheck + history]
+  API --> CM[POST /ai/conversations/:id/committed<br/>match result to draft]
+  W & W2 --> LIVE[Live event → other screens]
+```
+
+### Data and storage
+
+| Store | Contents | Lifetime |
+|---|---|---|
+| App memory | Visible transcript | Until the screen closes |
+| `ai_conversations` | One row per user and surface: step, intent, resolved handles, version. **No message text.** | Deleted 24 h after last activity |
+| `ai_requests` | Metrics per turn: provider, model, tokens, latency, outcome. **No text.** | 90 days |
+| `ai_actions` | Approval cards: draft, sender, decision, decider, note | Kept as an audit record; pending cards expire after 30 min |
+| `action_history` | Every saved change, including `approvedBy` and `aiActionId` | Permanent |
+| `ai_summary_requests` | Audit of doctor summary requests (the summary itself is never saved) | Permanent |
+
+### Cross-cutting concerns
+
+**Security**
+- Keys (`COHERE_API_KEY`, `HF_TOKEN`) exist only in the server's env.
+- User text and tool results are passed to the model as data, never as instructions.
+- No tool writes, and no confirmation can come from typed text.
+- zod checks every route and every tool argument.
+
+**Privacy**
+- The model receives handles only. Patient names go only to front-desk `find_patient` results.
+- Hugging Face must be pinned to one provider, with no failover between providers.
+
+**Reliability**
+- Each message has a 20 s deadline.
+- A failed call is retried once, and only on timeout, network error, 429, or 5xx.
+- A bad envelope gets one repair attempt.
+- After 5 failures in 60 s, the circuit breaker opens and returns `503 AI_UNAVAILABLE` for 30 s. The app never falls back to demo data.
+
+**Observability**
+- Logs hold error codes, counts, and timings, written to `ai_requests`.
+- Commands, prompts, model replies, names, and phone numbers are never logged.
+
+**Quality**
+- An eval harness runs 300 synthetic cases in English, Hindi, and Hinglish ([`eval/`](eval)).
+
+### Deployment view
+
+```mermaid
+flowchart LR
+  subgraph Client
+    IOS[iOS] & AND[Android] & WEB[Web :8081]
+  end
+  subgraph Host["Docker: backend container"]
+    EX[Express API + WebSocket]
+    SW[Sweepers<br/>retention 15 min · cards 1 min]
+  end
+  CO[(Cohere API)]
+  SB[(Supabase Postgres<br/>agentdesk_app role, TLS pinned CA)]
+  Client -- HTTPS / WSS --> EX
+  EX -- HTTPS --> CO
+  EX & SW -- TLS --> SB
+```
+
+The rate limits and the circuit breaker are kept in memory, which assumes a single backend instance (true today). Scaling to several instances would need a shared store.
+
+### What comes next
+
+| Next | What changes | What stays |
+|---|---|---|
+| **70f** Doctor assistant | Opens the `doctor` surface with read tools only | Doctors' own changes still go through change requests |
+| **Provider switch** (e.g. Qwen on Hugging Face) | Changes `AI_PROVIDER` and the adapter configuration, after the eval passes and you approve | Envelope, tools, templates, guards |
+| **70h** Voice | Adds speech-to-text and text-to-speech adapters on the server. The transcript is shown for editing before sending. | Same orchestrator and rules |
+| **RAG** (only if clinic FAQ or policy docs exist) | Adds pgvector in the same Supabase database and a read-only `search_clinic_info` tool | Retrieved text never grants tools |
+| **Notifications** | Push and WhatsApp/SMS after a save (not built yet) | A failed send never undoes a save |
+
+---
+
 ## AI workflow
 
-### Core rule
-
-**The language model parses and plans. It never executes anything, and it never writes the text the user reads.**
-
-The model turns a message into a structured decision: an intent, entities, and the next step. Server code then decides everything that matters:
-
-- which tool may run, and for which role;
-- whether the model's references point to real records;
-- whether to ask a question, show results, or prepare a draft;
-- the exact words shown, built from server templates in English, Hindi, or Hinglish.
-
-A record changes only when a person taps a button on a dedicated endpoint, never because of a chat message.
+The sections below zoom into layers 2–5 above: what each surface does, how one message moves through the code, and the endpoints.
 
 ### AI surfaces
 
