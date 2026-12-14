@@ -18,4 +18,6 @@ export * from "./medical-records";
 export * from "./favourite-doctors";
 export * from "./appointment-change-requests";
 export * from "./change-request-events";
+export * from "./ai-conversations";
+export * from "./ai-requests";
 export * from "./relations";

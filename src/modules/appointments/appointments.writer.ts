@@ -8,8 +8,9 @@
 
 Either everything commits or nothing does. A deadlock (40P01) rolls the attempt back and the whole
 transaction is retried, at most DEADLOCK_ATTEMPTS times; any other error is passed on unchanged. The caller publishes live events and notifies only after
-this returns. The approval-card plan reuses this unit on "Approve": it passes approvedBy and
-aiActionId, and the slot is rechecked here exactly as for a direct change.
+this returns. The approval-card flow (plan 70d-2) reuses this unit on "Approve": it passes approvedBy
+and aiActionId, and an inTx hook that flips the card in the same transaction; the slot is rechecked
+here exactly as for a direct change.
 
 Plan 55b (change requests): every write that takes or frees a slot, an appointment row or a proposal
 hold, goes through lockDays with the same doctor-day key, so a booking and a proposal for one slot
@@ -86,6 +87,11 @@ export function completedNotice(doctorName: string, date: string, hasPrescriptio
       (hasPrescription ? " Your prescription is in the app." : ""),
   };
 }
+
+/* Plan 70d-2: runs first, inside the same transaction as the change. The approval-card flow uses it
+to flip the card to approved, so the card and the appointment commit together or not at all. Running
+first means two approvals of one card queue on the card's row lock, and the second finds it decided. */
+export type WriteOptions = { inTx?: (tx: AppointmentsTx) => Promise<void> };
 
 export type BookInput = { patientId: string; doctorId: string; date: string; startTime: string; reason: string | null };
 export type RescheduleInput = { date: string; startTime: string };
@@ -313,8 +319,9 @@ export function createAppointmentWriter(deps: { repo: AppointmentsRepository; cl
     reschedule and cancel. Everything fn writes through tx commits together or not at all. */
     within: <T>(fn: (tx: AppointmentsTx, kit: Kit) => Promise<T>): Promise<T> => run((tx) => fn(tx, kit)),
 
-    book: (actor: Actor, input: BookInput): Promise<CommittedChange> =>
+    book: (actor: Actor, input: BookInput, options: WriteOptions = {}): Promise<CommittedChange> =>
       run(async (tx) => {
+        await options.inTx?.(tx);
         if (actor.ownerPatientId && actor.ownerPatientId !== input.patientId) throw notFound();
         const patient = await tx.findPatient(input.patientId);
         if (!patient) throw new AppError(404, "PATIENT_NOT_FOUND", "Patient not found");
@@ -348,8 +355,9 @@ export function createAppointmentWriter(deps: { repo: AppointmentsRepository; cl
         };
       }),
 
-    reschedule: (actor: Actor, id: string, input: RescheduleInput): Promise<CommittedChange> =>
+    reschedule: (actor: Actor, id: string, input: RescheduleInput, options: WriteOptions = {}): Promise<CommittedChange> =>
       run(async (tx) => {
+        await options.inTx?.(tx);
         const old = await lockExisting(tx, id, actor, input.date);
         if (old.date === input.date && old.startTime === input.startTime) {
           throw notChangeable("The appointment is already at that date and time");
@@ -422,8 +430,9 @@ export function createAppointmentWriter(deps: { repo: AppointmentsRepository; cl
         return { action: STATUS_ACTION[target], appointment: after, before, ...route, view, notifiedProfileIds: notified };
       }),
 
-    cancel: (actor: Actor, id: string): Promise<CommittedChange> =>
+    cancel: (actor: Actor, id: string, options: WriteOptions = {}): Promise<CommittedChange> =>
       run(async (tx) => {
+        await options.inTx?.(tx);
         const old = await lockExisting(tx, id, actor);
         const before = stateOf(old);
         const after = stateOf(await tx.setStatus(old.appointmentId, "cancelled"));

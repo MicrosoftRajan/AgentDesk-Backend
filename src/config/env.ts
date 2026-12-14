@@ -16,13 +16,15 @@ export type Env = Readonly<{
   /* Plan 39e. Optional: without it, the doctor "Ask AI" summary answers 503 ("not available yet"). Server only. */
   COHERE_API_KEY: string | undefined;
   COHERE_MODEL: string;
+  /* Plan 70g (Q3). Optional: "1" opens the patient AI assistant surface; unset or "0" keeps it closed (403). */
+  AI_PATIENT_ASSISTANT: boolean;
   /* Plan 49b. Optional, both or neither: without them, record lists work but upload and open answer
   503 ("not available yet"). Server only: the service-role key never goes to the app or a log. */
   SUPABASE_URL: string | undefined;
   SUPABASE_SERVICE_ROLE_KEY: string | undefined;
-  /* Plan 64. Optional: extra browser origins that CORS and the live WebSocket accept, on top of the
-  fixed list in common/cors.ts, e.g. the web app opened from a phone on the home Wi-Fi. Empty when unset. */
-  EXTRA_WEB_ORIGINS: readonly string[];
+  /* Plan 75. Required: the only browser origins that CORS and the live WebSocket accept. Native apps
+  send no Origin and are not affected. Never "*". */
+  CORS_ALLOWED_ORIGINS: readonly string[];
 }>;
 
 type Source = Record<string, string | undefined>;
@@ -78,6 +80,11 @@ export function parseEnv(source: Source): Env {
   const COHERE_MODEL = read("COHERE_MODEL") ?? DEFAULT_COHERE_MODEL;
   if (!/^[A-Za-z0-9._:-]{1,100}$/.test(COHERE_MODEL)) issues.push("COHERE_MODEL must be a model name such as command-a-03-2025");
 
+  // Plan 70g (Q3): the patient assistant's server switch. Off unless exactly "1".
+  const patientAi = read("AI_PATIENT_ASSISTANT");
+  if (patientAi !== undefined && patientAi !== "0" && patientAi !== "1") issues.push("AI_PATIENT_ASSISTANT must be 1 or 0");
+  const AI_PATIENT_ASSISTANT = patientAi === "1";
+
   // it is making connection with DataBase
   const SUPABASE_URL = read("SUPABASE_URL");
   const SUPABASE_SERVICE_ROLE_KEY = read("SUPABASE_SERVICE_ROLE_KEY");
@@ -91,16 +98,23 @@ export function parseEnv(source: Source): Env {
     issues.push("SUPABASE_SERVICE_ROLE_KEY must not contain spaces");
   }
 
-  // Plan 64: comma-separated origins such as http://192.168.1.7:8081. Each must be a bare origin.
-  const EXTRA_WEB_ORIGINS: string[] = [];
-  const extraOrigins = (read("EXTRA_WEB_ORIGINS") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-  for (const entry of extraOrigins) {
+  // Plan 75: comma-separated browser origins such as http://localhost:8081. Each must be a bare origin.
+  const CORS_ALLOWED_ORIGINS: string[] = [];
+  const corsEntries = (read("CORS_ALLOWED_ORIGINS") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+  if (corsEntries.length === 0) {
+    issues.push("CORS_ALLOWED_ORIGINS is required: a comma-separated list of browser origins, e.g. http://localhost:8081");
+  }
+  for (const entry of corsEntries) {
     const origin = toWebOrigin(entry);
     if (origin === undefined) {
-      issues.push("EXTRA_WEB_ORIGINS must be a comma-separated list of http:// or https:// origins with no path, e.g. http://192.168.1.7:8081");
+      issues.push("CORS_ALLOWED_ORIGINS must be a comma-separated list of http:// or https:// origins with no path, e.g. https://app.example.com");
       break;
     }
-    if (!EXTRA_WEB_ORIGINS.includes(origin)) EXTRA_WEB_ORIGINS.push(origin);
+    if (!CORS_ALLOWED_ORIGINS.includes(origin)) CORS_ALLOWED_ORIGINS.push(origin);
+  }
+  // Plan 75: the old plan 64 setting is refused rather than ignored, so its origins are never silently lost.
+  if (read("EXTRA_WEB_ORIGINS") !== undefined) {
+    issues.push("EXTRA_WEB_ORIGINS was replaced by CORS_ALLOWED_ORIGINS; move its origins there");
   }
 
   const DATABASE_URL = read("DATABASE_URL");
@@ -135,13 +149,14 @@ export function parseEnv(source: Source): Env {
     CLINIC_TIMEZONE,
     COHERE_API_KEY,
     COHERE_MODEL,
+    AI_PATIENT_ASSISTANT,
     SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY,
-    EXTRA_WEB_ORIGINS: Object.freeze(EXTRA_WEB_ORIGINS),
+    CORS_ALLOWED_ORIGINS: Object.freeze(CORS_ALLOWED_ORIGINS),
   });
 }
 
-/* Plan 64. A browser Origin header is scheme://host[:port] with nothing after it. Returns that
+/* Plan 64, used by plan 75. A browser Origin header is scheme://host[:port] with nothing after it. Returns that
 normalised form, or undefined for anything else (a path, query, credentials, "*", or another scheme). */
 function toWebOrigin(value: string): string | undefined {
   let url: URL;
@@ -152,6 +167,8 @@ function toWebOrigin(value: string): string | undefined {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
   if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) return undefined;
+  // Plan 75: no wildcard hosts such as https://*.example.com (URL parsing accepts "*" in a host name).
+  if (url.hostname.includes("*")) return undefined;
   return url.origin;
 }
 
