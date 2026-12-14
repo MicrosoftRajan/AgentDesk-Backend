@@ -16,6 +16,8 @@ export type Env = Readonly<{
   /* Plan 39e. Optional: without it, the doctor "Ask AI" summary answers 503 ("not available yet"). Server only. */
   COHERE_API_KEY: string | undefined;
   COHERE_MODEL: string;
+  /* Plan 70g (Q3). Optional: "1" opens the patient AI assistant surface; unset or "0" keeps it closed (403). */
+  AI_PATIENT_ASSISTANT: boolean;
   /* Plan 49b. Optional, both or neither: without them, record lists work but upload and open answer
   503 ("not available yet"). Server only: the service-role key never goes to the app or a log. */
   SUPABASE_URL: string | undefined;
@@ -78,6 +80,11 @@ export function parseEnv(source: Source): Env {
   const COHERE_MODEL = read("COHERE_MODEL") ?? DEFAULT_COHERE_MODEL;
   if (!/^[A-Za-z0-9._:-]{1,100}$/.test(COHERE_MODEL)) issues.push("COHERE_MODEL must be a model name such as command-a-03-2025");
 
+  // Plan 70g (Q3): the patient assistant's server switch. Off unless exactly "1".
+  const patientAi = read("AI_PATIENT_ASSISTANT");
+  if (patientAi !== undefined && patientAi !== "0" && patientAi !== "1") issues.push("AI_PATIENT_ASSISTANT must be 1 or 0");
+  const AI_PATIENT_ASSISTANT = patientAi === "1";
+
   // it is making connection with DataBase
   const SUPABASE_URL = read("SUPABASE_URL");
   const SUPABASE_SERVICE_ROLE_KEY = read("SUPABASE_SERVICE_ROLE_KEY");
@@ -135,6 +142,7 @@ export function parseEnv(source: Source): Env {
     CLINIC_TIMEZONE,
     COHERE_API_KEY,
     COHERE_MODEL,
+    AI_PATIENT_ASSISTANT,
     SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY,
     EXTRA_WEB_ORIGINS: Object.freeze(EXTRA_WEB_ORIGINS),

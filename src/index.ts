@@ -25,6 +25,14 @@ import { createDrizzleSummaryAuditRepository } from "./modules/ai/summary-audit.
 import { createDrizzleStaffRepository } from "./modules/staff/staff.repository";
 import { createDrizzleFavouritesRepository } from "./modules/favourites/favourites.repository";
 import { createDrizzleChangeRequestsRepository } from "./modules/change-requests/change-requests.repository";
+import { createAiRetentionService } from "./modules/ai/ai-retention.service";
+import { createDrizzleActionsRepository } from "./modules/ai/actions.repository";
+import { createActionsSweeper } from "./modules/ai/actions.sweeper";
+import { readAiSchemaReady } from "./modules/ai/assistant.availability";
+import { draftTokenKey } from "./modules/ai/assistant.draft-token";
+import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
+import { createCohereProvider } from "./services/llm/cohere.adapter";
+import { CircuitBreaker, withResilience } from "./services/llm/resilience";
 
 let env: Env;
 let authEnv: AuthEnv;
@@ -73,8 +81,10 @@ if (recordStorage !== unavailableStorage) {
 const emailSender = createResendSender({ apiKey: authEnv.RESEND_API_KEY, from: authEnv.EMAIL_FROM });
 
 // Plan 55b: refuse to start on a schema older than migration 010 (read-only catalog check).
+// Plan 70d (Q1): migration 011 is a soft requirement. Without it the assistant answers 503 and every
+// other route works as before.
 void assertSchemaReady(database.db).then(
-  () => start(),
+  async () => start(await readAiSchemaReady(database.db)),
   (error: unknown) => {
     // Only our own fixed message, or an error code: never a connection string or row data.
     console.error(error instanceof SchemaOutdatedError ? error.message : `Database schema check failed: ${errorCode(error)}`);
@@ -82,7 +92,23 @@ void assertSchemaReady(database.db).then(
   },
 );
 
-function start() {
+function start(aiSchemaReady: boolean) {
+// Plan 70d: the staff assistant. Cohere only (AI_PROVIDER stays cohere); no key → 503.
+const aiBreaker = new CircuitBreaker();
+const aiProvider = env.COHERE_API_KEY
+  ? withResilience(createCohereProvider({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL }), { breaker: aiBreaker })
+  : undefined;
+const aiConversations = createDrizzleConversationsRepository(database.db);
+const aiActions = createDrizzleActionsRepository(database.db);
+const liveHub = createLiveHub();
+if (aiSchemaReady) {
+  // Plan 70c: deletes conversations 24 h after the last activity and metrics after 90 days (every 15 minutes).
+  const aiRetention = createAiRetentionService({ repo: aiConversations, clock: () => new Date() });
+  setInterval(() => void aiRetention.sweep(), 15 * 60 * 1000).unref();
+  // Plan 70d-2: pending approval cards past their 30 minutes become expired (every minute).
+  const cardSweeper = createActionsSweeper({ actions: aiActions, clock: () => new Date(), live: { hub: liveHub } });
+  setInterval(() => void cardSweeper.sweep(), 60 * 1000).unref();
+}
 startServer(env, [{ name: "database pool", run: database.close }], {
   auth: {
     repo: createDrizzleAuthRepository(database.db),
@@ -140,7 +166,20 @@ startServer(env, [{ name: "database pool", run: database.close }], {
   medicalRecords,
   // Plan 54: needs sql/009 applied; until then these routes fail with a database error.
   favourites: { repo: createDrizzleFavouritesRepository(database.db) },
-  live: { hub: createLiveHub() },
+  live: { hub: liveHub },
+  // Plan 70d: the staff AI assistant (needs sql/011; without it the routes answer 503).
+  assistant: {
+    conversations: aiConversations,
+    provider: aiProvider,
+    breaker: aiBreaker,
+    schemaReady: () => aiSchemaReady,
+    // Plan 70g (Q3): the patient surface stays closed unless AI_PATIENT_ASSISTANT=1.
+    patientSurface: () => env.AI_PATIENT_ASSISTANT,
+    draftKey: draftTokenKey(authEnv.JWT_SECRET),
+    clock: () => new Date(),
+    // Plan 70d-2: approval cards (also needs sql/011).
+    actions: aiActions,
+  },
   // Plan 64: the fixed web origins plus EXTRA_WEB_ORIGINS, for CORS and the live WebSocket.
   allowedOrigins: withExtraOrigins(env.EXTRA_WEB_ORIGINS),
   // Plan 40: staff accounts. Invitation emails use the same sender and link settings as auth.

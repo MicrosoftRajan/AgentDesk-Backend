@@ -102,7 +102,7 @@ describe("change requests on PostgreSQL (plan 55b)", { skip: URL_ ? false : "set
   });
 
   describe("migration replay", () => {
-    it("000 … 010 apply on a fresh database, and a second run of 010 changes nothing", () => {
+    it("000 … 011 apply on a fresh database, and a second run of 010 and 011 changes nothing", () => {
       assert.deepEqual(pg.idempotency.second, pg.idempotency.first);
     });
 

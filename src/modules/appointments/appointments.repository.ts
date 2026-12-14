@@ -1,7 +1,7 @@
-import { and, asc, count, desc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { uniqueViolation } from "../../common/db-errors";
 import type { Database } from "../../config/database";
-import { actionHistory, appointmentChangeRequests, appointments, doctors, notifications, patients, prescriptionItems, prescriptions, profiles } from "../../models";
+import { actionHistory, aiActions, appointmentChangeRequests, appointments, doctors, notifications, patients, prescriptionItems, prescriptions, profiles } from "../../models";
 import type { ActionType, AppointmentStatus, NotificationType } from "../../models/enums";
 import { createChangeRequestsTx, type ChangeRequestsTx } from "../change-requests/change-requests.repository";
 import { createSlotQueries, HOLDING_STATUS, type DoctorsRepository } from "../doctors/doctors.repository";
@@ -97,6 +97,9 @@ export interface AppointmentsTx extends Pick<DoctorsRepository, "listSchedules" 
   hasPrescribedMedicines(appointmentId: string): Promise<boolean>;
   /* The response shape, read inside the transaction so nothing after commit can fail the request. */
   view(id: string): Promise<AppointmentView | undefined>;
+  /* Plan 70d-2: approves a pending, unexpired approval card (ai_actions) in this transaction. False
+  when it is no longer pending or has expired: the caller then throws, so nothing is saved. */
+  decideAiAction(id: string, decidedBy: string, now: Date): Promise<boolean>;
 }
 
 export interface AppointmentsRepository {
@@ -291,6 +294,15 @@ function createTx(tx: Tx): AppointmentsTx {
         relatedAppointmentId: entry.relatedAppointmentId,
         relatedChangeRequestId: entry.relatedChangeRequestId ?? null,
       });
+    },
+
+    async decideAiAction(id, decidedBy, now) {
+      const rows = await tx
+        .update(aiActions)
+        .set({ status: "approved", decidedBy, decidedAt: now, updatedAt: now })
+        .where(and(eq(aiActions.id, id), eq(aiActions.status, "pending"), gt(aiActions.expiresAt, now)))
+        .returning({ id: aiActions.id });
+      return rows.length === 1;
     },
 
     async hasPrescribedMedicines(appointmentId) {

@@ -63,6 +63,7 @@ describe("parseEnv", () => {
       CLINIC_TIMEZONE: "Asia/Kolkata",
       COHERE_API_KEY: undefined,
       COHERE_MODEL: "command-a-03-2025",
+      AI_PATIENT_ASSISTANT: false,
       SUPABASE_URL: undefined,
       SUPABASE_SERVICE_ROLE_KEY: undefined,
       EXTRA_WEB_ORIGINS: [],
@@ -127,6 +128,14 @@ describe("parseEnv", () => {
       "COHERE_API_KEY must not contain spaces",
       "COHERE_MODEL must be a model name such as command-a-03-2025",
     ]);
+  });
+
+  it("plan 70g: AI_PATIENT_ASSISTANT is on only for exactly 1", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA };
+    assert.equal(parseEnv(base).AI_PATIENT_ASSISTANT, false);
+    assert.equal(parseEnv({ ...base, AI_PATIENT_ASSISTANT: "0" }).AI_PATIENT_ASSISTANT, false);
+    assert.equal(parseEnv({ ...base, AI_PATIENT_ASSISTANT: "1" }).AI_PATIENT_ASSISTANT, true);
+    for (const bad of ["true", "yes", "2"]) assert.deepEqual(issuesOf({ ...base, AI_PATIENT_ASSISTANT: bad }), ["AI_PATIENT_ASSISTANT must be 1 or 0"]);
   });
 
   it("resolves a relative CA path from backend/", () => {

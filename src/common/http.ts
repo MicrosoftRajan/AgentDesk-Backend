@@ -47,6 +47,20 @@ export type ErrorCode =
   | "REPLACEMENT_NOT_ELIGIBLE"
   | "SAME_SLOT"
   | "PROPOSAL_UNAVAILABLE"
+  /* Plan 70d: the AI assistant. */
+  | "AI_RATE_LIMITED"
+  | "AI_SURFACE_NOT_AVAILABLE"
+  | "CONVERSATION_NOT_FOUND"
+  | "CONVERSATION_STALE"
+  | "MESSAGE_IN_PROGRESS"
+  | "CHOICE_NOT_OFFERED"
+  /* Plan 70g: the saved appointment doesn't match the patient's draft. */
+  | "COMMIT_MISMATCH"
+  /* Plan 70d-2: approval cards. */
+  | "DRAFT_INVALID"
+  | "ACTION_NOT_FOUND"
+  | "ACTION_NOT_PENDING"
+  | "SELF_DECISION"
   | "INTERNAL_SERVER_ERROR";
 
 

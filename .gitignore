@@ -21,3 +21,5 @@ certs/
 !test/fixtures/*.crt
 !test/fixtures/*.cer
 
+# Plan 70b: AI eval and hf:verify reports (metrics only, but local to each run).
+eval/reports/
