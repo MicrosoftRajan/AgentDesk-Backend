@@ -4,12 +4,12 @@ import cors from "cors";
 import express, { type Express } from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
-import { ALLOWED_ORIGINS } from "./common/cors";
 import { errorHandler, notFoundHandler } from "./common/error-handler";
 import { createAuthMiddleware } from "./middleware/authenticate";
 import { createAuthRouter, type AuthRateLimits } from "./modules/auth/auth.routes";
 import { createAuthService, type AuthServiceDeps } from "./modules/auth/auth.service";
 import { createProtection } from "./middleware/protect";
+import type { UserRole } from "./models/enums";
 import type { LiveHub } from "./modules/live/live.hub";
 import { createDoctorsRouter } from "./modules/doctors/doctors.routes";
 import { createDoctorsService, type DoctorsServiceDeps } from "./modules/doctors/doctors.service";
@@ -30,6 +30,12 @@ import { createStaffRouter } from "./modules/staff/staff.routes";
 import { createStaffService, type StaffServiceDeps } from "./modules/staff/staff.service";
 import { createChangeRequestsRouter } from "./modules/change-requests/change-requests.routes";
 import { createChangeRequestsService, type ChangeRequestsServiceDeps } from "./modules/change-requests/change-requests.service";
+import type { ActionsRepository } from "./modules/ai/actions.repository";
+import { createActionsRouter } from "./modules/ai/actions.routes";
+import { createActionsService } from "./modules/ai/actions.service";
+import { createAssistantRouter } from "./modules/ai/assistant.routes";
+import { createAssistantService, type AssistantDeps } from "./modules/ai/assistant.service";
+import { createServiceClinicReader } from "./modules/ai/tools/clinic";
 
 /* AppDeps is a blueprint for the application's dependencies. 
 It defines that auth is optional, and if provided, 
@@ -57,7 +63,13 @@ export type AppDeps = {
   favourites?: Omit<FavouritesServiceDeps, "live">;
   /* Plan 55b: visit change requests. The live hub comes from `live`, like appointments. */
   changeRequests?: Omit<ChangeRequestsServiceDeps, "live">;
-  /* Plan 64: browser origins for CORS and the live WebSocket. Defaults to ALLOWED_ORIGINS. */
+  /* Plan 70d: the staff AI assistant. Its reads go through the patients, doctors and appointments
+  services (so their own checks apply), which must therefore be configured too. */
+  /* Plan 70d-2: actions is the approval-card store; cards are approved through the appointments
+  repository's writer, so an approved card is saved and announced exactly like a direct change. */
+  assistant?: Omit<AssistantDeps, "readerFor" | "timeZone"> & { actions?: ActionsRepository };
+  /* Plan 75: browser origins for CORS and the live WebSocket, from CORS_ALLOWED_ORIGINS. Without a
+  list no browser origin is allowed; requests with no Origin (native apps) are unaffected. */
   allowedOrigins?: readonly string[];
 };
 
@@ -72,7 +84,7 @@ export function createApp(deps: AppDeps = {}): Express {
 
   app.use(
     cors({
-      origin: [...(deps.allowedOrigins ?? ALLOWED_ORIGINS)],
+      origin: [...(deps.allowedOrigins ?? [])],
       methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Authorization", "Content-Type"],
     }),
@@ -210,6 +222,51 @@ export function createApp(deps: AppDeps = {}): Express {
       "/api/v1/medical-records",
       createMedicalRecordsRouter({
         service: createMedicalRecordsService({ ...deps.medicalRecords, live: deps.live }),
+        protection: createProtection(guards),
+      }),
+    );
+  }
+
+  if (deps.assistant) {
+    // Never serve the assistant without the token check: refuse to start instead.
+    if (!guards) throw new Error("AI assistant API needs auth settings to verify tokens");
+    if (!deps.patients || !deps.doctors || !deps.appointments) throw new Error("AI assistant needs the patients, doctors and appointments services");
+    const services = {
+      patients: createPatientsService(deps.patients),
+      doctors: createDoctorsService(deps.doctors),
+      appointments: createAppointmentsService({ ...deps.appointments, live: deps.live }),
+    };
+    const { clock, timeZone } = deps.appointments;
+    const readerFor = (caller: { userId: string; role: UserRole }) => createServiceClinicReader({ caller, ...services, clock, timeZone });
+    const { actions, ...assistant } = deps.assistant;
+    if (actions) {
+      app.use(
+        "/api/v1/ai/actions",
+        createActionsRouter({
+          service: createActionsService({
+            actions,
+            conversations: assistant.conversations,
+            appointmentsRepo: deps.appointments.repo,
+            readerFor,
+            draftKey: assistant.draftKey,
+            clock: assistant.clock,
+            timeZone,
+            schemaReady: assistant.schemaReady,
+            live: deps.live,
+            notifier: deps.appointments.notifier,
+          }),
+          protection: createProtection(guards),
+        }),
+      );
+    }
+    app.use(
+      "/api/v1/ai",
+      createAssistantRouter({
+        service: createAssistantService({
+          ...assistant,
+          timeZone,
+          readerFor,
+        }),
         protection: createProtection(guards),
       }),
     );

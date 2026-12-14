@@ -2,7 +2,7 @@
 
 Safety: it runs only against a LOCAL server (localhost / 127.0.0.1 / ::1) and only on a database whose
 name starts with "agentdesk_test". It can never reach Supabase. It creates a fresh database per run,
-replays sql/000 … sql/010 as the superuser (then 010 a second time, which must change nothing),
+replays sql/000 … sql/011 as the superuser (then 010 and 011 a second time, which must change nothing),
 seeds fixed rows, and hands out a pool that connects as agentdesk_app, so the real grants and RLS
 apply. The database is dropped at the end.
 
@@ -122,18 +122,14 @@ export type TestDatabase = {
   /* Connects as agentdesk_app: the real grants and RLS. */
   appPool: Pool;
   db: ReturnType<typeof drizzle<typeof schema>>;
-  /* Catalog counts before and after the second run of 010 (must be equal). */
+  /* Catalog counts before and after the second run of 010 and 011 (must be equal). */
   idempotency: { first: Record<string, string>; second: Record<string, string> };
   serverVersion: string;
   drop: () => Promise<void>;
 };
 
-export async function createTestDatabase(url: URL): Promise<TestDatabase> {
-  const name = `agentdesk_test_${process.pid}`;
-  const maintenance = withDb(url, "postgres");
-  await run(maintenance, `drop database if exists ${name} with (force)`);
-  await run(maintenance, `create database ${name}`);
-  /* Supabase's built-in roles, as nologin stubs (cluster-wide, so only if missing). */
+/* Supabase's built-in roles, as nologin stubs (cluster-wide, so only if missing). */
+async function ensureSupabaseRoles(maintenance: string) {
   await run(
     maintenance,
     `do $$ begin
@@ -142,18 +138,31 @@ export async function createTestDatabase(url: URL): Promise<TestDatabase> {
        if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin; end if;
      end $$;`,
   );
+}
+
+/* Stubs for what Supabase provides: the extensions schema (003, btree_gist) and the Storage bucket
+table that 008 inserts its private bucket into. Only the columns 008 uses. */
+const SUPABASE_STUBS = `create schema if not exists extensions;
+  create schema if not exists storage;
+  create table if not exists storage.buckets (id text primary key, name text not null, public boolean not null default false,
+    file_size_limit bigint, allowed_mime_types text[]);`;
+
+export const readSql = (file: string) => readFileSync(path.join(SQL_DIR, file), "utf8");
+
+export async function createTestDatabase(url: URL): Promise<TestDatabase> {
+  const name = `agentdesk_test_${process.pid}`;
+  const maintenance = withDb(url, "postgres");
+  await run(maintenance, `drop database if exists ${name} with (force)`);
+  await run(maintenance, `create database ${name}`);
+  await ensureSupabaseRoles(maintenance);
   const superuser = withDb(url, name);
   const admin = (text: string) => run(superuser, text);
-  /* Stubs for what Supabase provides: the extensions schema (003, btree_gist) and the Storage bucket
-  table that 008 inserts its private bucket into. Only the columns 008 uses. */
-  await admin(`create schema if not exists extensions;
-    create schema if not exists storage;
-    create table if not exists storage.buckets (id text primary key, name text not null, public boolean not null default false,
-      file_size_limit bigint, allowed_mime_types text[]);`);
+  await admin(SUPABASE_STUBS);
   const files = migrationFiles();
-  for (const file of files) await admin(readFileSync(path.join(SQL_DIR, file), "utf8"));
+  for (const file of files) await admin(readSql(file));
   const first = (await admin(CATALOG_SNAPSHOT)).rows[0];
-  await admin(readFileSync(path.join(SQL_DIR, files.at(-1)!), "utf8"));
+  /* The last two migrations again (010, 011): both must be no-ops the second time. */
+  for (const file of files.slice(-2)) await admin(readSql(file));
   const second = (await admin(CATALOG_SNAPSHOT)).rows[0];
   await admin(`alter role agentdesk_app password '${APP_PASSWORD}'`);
   await admin(SEED);
@@ -172,6 +181,58 @@ export async function createTestDatabase(url: URL): Promise<TestDatabase> {
     async drop() {
       await appPool.end();
       await run(maintenance, `drop database if exists ${name} with (force)`);
+    },
+  };
+}
+
+/* Plan 70c: a template database that stops before a given migration (for example "011"), with the
+SEED rows, so each tamper case can start from its own fresh copy in well under a second. Every name
+starts with "agentdesk_test_<pid>", so the name guard above still holds. */
+export type ScratchDatabase = {
+  name: string;
+  /* Superuser connection string, for a test that needs its own Client (a transaction across queries). */
+  connectionString: string;
+  /* Superuser on the scratch database: one connection, one query text (may hold several statements). */
+  admin: (text: string) => Promise<{ rows: any[] }>;
+  drop: () => Promise<void>;
+};
+export type TemplateDatabase = {
+  fresh: () => Promise<ScratchDatabase>;
+  drop: () => Promise<void>;
+};
+
+export async function createTemplateDatabase(url: URL, before: string, label: string): Promise<TemplateDatabase> {
+  const maintenance = withDb(url, "postgres");
+  const template = `agentdesk_test_${process.pid}_tpl_${label}`;
+  await run(maintenance, `drop database if exists ${template} with (force)`);
+  await run(maintenance, `create database ${template}`);
+  await ensureSupabaseRoles(maintenance);
+  const templateUrl = withDb(url, template);
+  await run(templateUrl, SUPABASE_STUBS);
+  for (const file of migrationFiles().filter((f) => f < `${before}-`)) await run(templateUrl, readSql(file));
+  await run(templateUrl, SEED);
+  let n = 0;
+  const copies = new Set<string>();
+  return {
+    async fresh() {
+      const name = `agentdesk_test_${process.pid}_${label}_${++n}`;
+      await run(maintenance, `drop database if exists ${name} with (force)`);
+      await run(maintenance, `create database ${name} template ${template}`);
+      copies.add(name);
+      const dbUrl = withDb(url, name);
+      return {
+        name,
+        connectionString: dbUrl,
+        admin: (text: string) => run(dbUrl, text),
+        async drop() {
+          await run(maintenance, `drop database if exists ${name} with (force)`);
+          copies.delete(name);
+        },
+      };
+    },
+    async drop() {
+      for (const name of copies) await run(maintenance, `drop database if exists ${name} with (force)`);
+      await run(maintenance, `drop database if exists ${template} with (force)`);
     },
   };
 }

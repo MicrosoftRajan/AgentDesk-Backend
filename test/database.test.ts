@@ -21,6 +21,7 @@ function envFor(host: string, port: number, ca: string, query = "") {
     DATABASE_CA_CERT_PATH: ca,
     DB_POOL_MAX: "3",
     DB_CONNECTION_TIMEOUT_MS: "3000",
+    CORS_ALLOWED_ORIGINS: "http://localhost:8081",
   });
 }
 

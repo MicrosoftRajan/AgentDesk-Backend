@@ -1,0 +1,140 @@
+/* Plan 70d: the only way the assistant reads clinic records (docs/09 §8 stages 7–11).
+
+A narrow, read-only port over the existing services, built per request for one verified caller, so
+every service-level role and ownership check still applies (defence in depth on top of the tool
+allow-list). It returns IDs, names, dates and statuses only: never phone numbers, emails, dates of
+birth beyond what an age needs, addresses, notes or visit reasons. Nothing here writes. */
+import type { AppointmentStatus, UserRole } from "../../../models/enums";
+import type { AppointmentsService } from "../../appointments/appointments.service";
+import type { AppointmentView } from "../../appointments/appointments.types";
+import type { DoctorsService } from "../../doctors/doctors.service";
+import type { PatientsService } from "../../patients/patients.service";
+import { clinicNow } from "../../../utils/clinic-time";
+
+export type PatientRow = { id: string; fullName: string; dateOfBirth: string | null };
+export type DoctorRow = { id: string; fullName: string; specialization: string; isActive: boolean };
+export type AppointmentRow = {
+  id: string;
+  date: string;
+  startTime: string;
+  status: AppointmentStatus;
+  doctorId: string;
+  doctorName: string;
+  patientId: string | null;
+  patientName: string | null;
+  /* Plan 70g: the visit this one replaced (a reschedule writes a new row). Server only: never sent to the model. */
+  rescheduledFrom: string | null;
+};
+
+export type ClinicReader = {
+  /* The clinic's today in its own time zone, and minutes since midnight. */
+  now(): { date: string; minutes: number };
+  searchPatients(query: string): Promise<PatientRow[]>;
+  /* Active doctors only. */
+  listDoctors(): Promise<DoctorRow[]>;
+  /* Free start times for one doctor and date (computeFreeSlots, the same rules as booking). */
+  freeSlots(doctorId: string, date: string): Promise<string[]>;
+  listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean }): Promise<AppointmentRow[]>;
+  /* Appointment counts by status for one date. */
+  daySummary(date: string): Promise<{ total: number; byStatus: Partial<Record<AppointmentStatus, number>> }>;
+  patients(ids: string[]): Promise<PatientRow[]>;
+  doctors(ids: string[]): Promise<DoctorRow[]>;
+  appointments(ids: string[]): Promise<AppointmentRow[]>;
+};
+
+export const MAX_ROWS = 10;
+const DAY_SUMMARY_PAGE = 100;
+
+/* Text from the database that reaches the model or a reply: no control characters, capped. */
+export const cleanName = (text: string) => text.replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+
+const toRow = (a: AppointmentView): AppointmentRow => ({
+  id: a.id,
+  date: a.date,
+  startTime: a.startTime.slice(0, 5),
+  status: a.status,
+  doctorId: a.doctor.id,
+  doctorName: cleanName(a.doctor.fullName),
+  patientId: a.patient?.id ?? null,
+  patientName: a.patient ? cleanName(a.patient.fullName) : null,
+  rescheduledFrom: a.rescheduledFrom ?? null,
+});
+
+/* Lookups by ID that may legitimately miss (deleted, or not visible to this caller) drop the row. */
+async function each<T>(ids: string[], read: (id: string) => Promise<T>): Promise<T[]> {
+  const rows = await Promise.all([...new Set(ids)].map((id) => read(id).then((row) => row, () => null)));
+  return rows.filter((row): row is Awaited<T> => row !== null);
+}
+
+export function createServiceClinicReader(deps: {
+  caller: { userId: string; role: UserRole };
+  patients: PatientsService;
+  doctors: DoctorsService;
+  appointments: AppointmentsService;
+  clock: () => Date;
+  timeZone: string;
+}): ClinicReader {
+  const { caller } = deps;
+  const now = () => clinicNow(deps.clock(), deps.timeZone);
+
+  return {
+    now,
+
+    async searchPatients(query) {
+      const { patients } = await deps.patients.search({ q: query, page: 1, pageSize: MAX_ROWS, sort: "name", order: "asc" });
+      return patients.map((p) => ({ id: p.id, fullName: cleanName(p.fullName), dateOfBirth: p.dateOfBirth }));
+    },
+
+    async listDoctors() {
+      const { doctors } = await deps.doctors.list({ page: 1, pageSize: 100, sort: "name", order: "asc" });
+      return doctors
+        .filter((d) => d.isActive)
+        .map((d) => ({ id: d.id, fullName: cleanName(d.fullName), specialization: cleanName(d.specialization), isActive: d.isActive }));
+    },
+
+    async freeSlots(doctorId, date) {
+      const { slots } = await deps.doctors.availability(doctorId, date, caller.role);
+      return slots.map((s) => s.startTime.slice(0, 5));
+    },
+
+    async listAppointments(filter) {
+      const today = now().date;
+      const { appointments } = await deps.appointments.list(caller, {
+        page: 1,
+        pageSize: MAX_ROWS,
+        order: "asc",
+        patientId: filter.patientId,
+        ...(filter.date ? { from: filter.date, to: filter.date } : {}),
+        ...(filter.upcomingOnly ? { from: filter.date && filter.date > today ? filter.date : today, status: "scheduled" as const } : {}),
+      });
+      return appointments.map(toRow);
+    },
+
+    async daySummary(date) {
+      const { appointments, pagination } = await deps.appointments.list(caller, {
+        page: 1,
+        pageSize: DAY_SUMMARY_PAGE,
+        order: "asc",
+        from: date,
+        to: date,
+      });
+      const byStatus: Partial<Record<AppointmentStatus, number>> = {};
+      for (const a of appointments) byStatus[a.status] = (byStatus[a.status] ?? 0) + 1;
+      return { total: pagination.total, byStatus };
+    },
+
+    patients: (ids) =>
+      each(ids, async (id) => {
+        const p = await deps.patients.get(caller, id);
+        return { id: p.id, fullName: cleanName(p.fullName), dateOfBirth: p.dateOfBirth };
+      }),
+
+    doctors: (ids) =>
+      each(ids, async (id) => {
+        const d = await deps.doctors.get(id, caller.role);
+        return { id: d.id, fullName: cleanName(d.fullName), specialization: cleanName(d.specialization), isActive: d.isActive };
+      }),
+
+    appointments: (ids) => each(ids, async (id) => toRow(await deps.appointments.get(caller, id))),
+  };
+}

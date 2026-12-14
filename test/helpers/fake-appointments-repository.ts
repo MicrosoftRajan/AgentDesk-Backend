@@ -53,6 +53,9 @@ export class FakeAppointmentsRepository implements AppointmentsRepository {
   readonly events: NewChangeRequestEvent[] = [];
   /* profiles.id of every admin. */
   readonly admins: string[] = [];
+  /* Plan 70d-2: approval cards, shared with the in-memory actions repository so an approval flips the
+  same card the API reads. */
+  aiCards = new Map<string, { status: string; expiresAt: Date; decidedBy: string | null; decidedAt: Date | null; updatedAt: Date }>();
   /* Every doctor-day lock acquired, in order. */
   readonly locks: string[] = [];
   /* How many transactions were started, committed and rolled back. */
@@ -339,6 +342,15 @@ export class FakeAppointmentsRepository implements AppointmentsRepository {
         undo.push(() => this.events.splice(this.events.indexOf(copy), 1));
       },
       listAdminProfileIds: async () => [...this.admins].sort(),
+      decideAiAction: async (id, decidedBy, now) => {
+        await tick();
+        const card = this.aiCards.get(id);
+        if (!card || card.status !== "pending" || card.expiresAt.getTime() <= now.getTime()) return false;
+        const previous = { ...card };
+        Object.assign(card, { status: "approved", decidedBy, decidedAt: now, updatedAt: now });
+        undo.push(() => Object.assign(card, previous));
+        return true;
+      },
       findDoctorCard: async (id) => {
         const d = this.doctors.get(id);
         return d ? { id: d.id, profileId: d.profileId, isActive: d.isActive, fullName: d.fullName, specialization: d.specialization } : undefined;

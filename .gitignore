@@ -1,3 +1,6 @@
+# Dependencies (plan 76: the backend has its own lockfile and install).
+node_modules/
+
 # Build output from `npm run build`.
 dist/
 
@@ -21,3 +24,5 @@ certs/
 !test/fixtures/*.crt
 !test/fixtures/*.cer
 
+# Plan 70b: AI eval and hf:verify reports (metrics only, but local to each run).
+eval/reports/

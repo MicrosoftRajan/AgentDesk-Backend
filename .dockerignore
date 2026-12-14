@@ -1,0 +1,19 @@
+# Plan 76: allow-list. The build context is ./backend and only these files may enter it.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+
+# Never in the image, even if one appears inside an allowed folder.
+**/.env
+**/.env.*
+**/certs
+**/*.pem
+**/*.key
+**/*.crt
+**/*.cer
+**/*.p12
+**/*.pfx
+**/node_modules
+**/.DS_Store

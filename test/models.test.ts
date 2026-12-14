@@ -34,6 +34,8 @@ const tables: PgTable[] = [
   models.patientFavouriteDoctors,
   models.appointmentChangeRequests,
   models.changeRequestEvents,
+  models.aiConversations,
+  models.aiRequests,
 ];
 
 function sqlText(chunk: SQL) {
@@ -72,10 +74,12 @@ function defaultOf(column: PgColumn): string | undefined {
 }
 
 describe("models", () => {
-  it("defines the ten ER tables, the three auth token tables, the 39e audit table, the 48a prescription tables and the 49a medical records table, the plan 54 favourites table, the plan 55 change request and event tables, and no others", () => {
+  it("defines the ten ER tables, the three auth token tables, the 39e audit table, the 48a prescription tables and the 49a medical records table, the plan 54 favourites table, the plan 55 change request and event tables, the plan 70c AI conversation and request tables, and no others", () => {
     assert.deepEqual(tables.map(getTableName).sort(), [
       "action_history",
       "ai_actions",
+      "ai_conversations",
+      "ai_requests",
       "ai_summary_requests",
       "appointment_change_requests",
       "appointments",
@@ -199,7 +203,8 @@ describe("models", () => {
       doctor_unavailability: ["reason", "start_time", "end_time", "requested_by", "decided_by", "decided_at", "decision_note"],
       patients: ["profile_id", "email", "address", "medical_notes"],
       appointments: ["reason", "notes", "rescheduled_from"],
-      ai_actions: ["doctor_id", "related_patient_id", "related_appointment_id"],
+      // Plan 70c (sql/011): user_input became nullable; the decision columns and the token hash are new.
+      ai_actions: ["doctor_id", "related_patient_id", "related_appointment_id", "user_input", "decided_by", "decided_at", "decision_note", "draft_token_hash"],
       action_history: ["ai_action_id", "change_request_id", "approved_by", "appointment_id", "before_state"],
       notifications: ["related_appointment_id", "related_ai_action_id", "related_change_request_id", "related_absence_id"],
       refresh_tokens: ["revoked_at", "replaced_by_id"],
@@ -231,6 +236,9 @@ describe("models", () => {
         "result_appointment_id",
       ],
       change_request_events: ["change_request_id", "absence_id", "from_status", "note", "details"],
+      // Plan 70c: the generated columns are null when there is no last_reply.
+      ai_conversations: ["intent", "last_client_message_id", "last_reply", "last_reply_template", "last_reply_kind"],
+      ai_requests: ["conversation_id", "profile_id", "provider", "model", "input_tokens", "output_tokens", "latency_ms", "completed_at"],
     };
     for (const table of tables) {
       const nullable = columns(table)
@@ -270,6 +278,8 @@ describe("models", () => {
       patient_favourite_doctors: { id: uuid, created_at: now },
       appointment_change_requests: { id: uuid, is_emergency: "false", status: '"pending"', created_at: now, updated_at: now },
       change_request_events: { id: uuid, created_at: now },
+      ai_conversations: { id: uuid, step: '"idle"', state: "{}", version: "0", created_at: now, updated_at: now },
+      ai_requests: { id: uuid, rounds: "0", tools: "[]", retries: "0", outcome: '"in_progress"', created_at: now },
     };
     for (const table of tables) {
       const actual: Record<string, string> = {};
@@ -322,6 +332,9 @@ describe("models", () => {
       ["appointments_time_order_check", '"appointments"."end_time" > "appointments"."start_time"'],
       // Plan 39a (sql/004): AI cards carry booking actions only.
       ["ai_actions_booking_actions_only", `"ai_actions"."action_type" in ('book', 'reschedule', 'cancel')`],
+      // Plan 70c (sql/011): decided by and at together; the reject note's length.
+      ["ai_actions_decided_check", '("ai_actions"."decided_by" is null) = ("ai_actions"."decided_at" is null)'],
+      ["ai_actions_decision_note_length_check", '"ai_actions"."decision_note" is null or char_length("ai_actions"."decision_note") <= 500'],
       // Plan 39e (sql/006): the summary audit outcome.
       [
         "ai_summary_requests_status_check",
@@ -378,6 +391,10 @@ describe("models", () => {
       // Plan 55: an event is about exactly one request or one absence.
       ["change_request_events_target_check", 'num_nonnulls("change_request_events"."change_request_id", "change_request_events"."absence_id") = 1'],
       ["change_request_events_note_length_check", '"change_request_events"."note" is null or char_length("change_request_events"."note") <= 500'],
+      // Plan 70c: the models mirror the simple checks; the full set (and the last_reply check) lives in sql/011.
+      ["ai_conversations_surface_check", `"ai_conversations"."surface" in ('staff', 'doctor', 'patient')`],
+      ["ai_conversations_version_check", '"ai_conversations"."version" >= 0'],
+      ["ai_requests_rounds_check", '"ai_requests"."rounds" between 0 and 8'],
     ]);
   });
 
@@ -411,8 +428,12 @@ describe("models", () => {
     );
     assert.deepEqual(composite, [
       "doctor_schedules:doctor_schedules_doctor_day_start_unique(doctor_id,day_of_week,start_time)",
+      // Plan 70c (sql/011): one card per draft token.
+      "ai_actions:ai_actions_draft_token_hash_unique(draft_token_hash)",
       "prescription_items:prescription_items_position_unique(prescription_id,position)",
       "patient_favourite_doctors:patient_favourite_doctors_unique(patient_id,doctor_id)",
+      "ai_conversations:ai_conversations_one_per_surface(profile_id,surface)",
+      "ai_requests:ai_requests_conversation_message_unique(conversation_id,client_message_id)",
     ]);
 
     const uniqueIndexes = tables.flatMap((t) =>
@@ -455,6 +476,7 @@ describe("models", () => {
       [models.aiActions, "doctor_id", "doctors.id", "no action"],
       [models.aiActions, "related_patient_id", "patients.id", "no action"],
       [models.aiActions, "related_appointment_id", "appointments.id", "no action"],
+      [models.aiActions, "decided_by", "profiles.id", "no action"],
       [models.actionHistory, "ai_action_id", "ai_actions.id", "no action"],
       [models.actionHistory, "performed_by", "profiles.id", "no action"],
       [models.actionHistory, "approved_by", "profiles.id", "no action"],
@@ -496,6 +518,10 @@ describe("models", () => {
       [models.changeRequestEvents, "change_request_id", "appointment_change_requests.id", "no action"],
       [models.changeRequestEvents, "absence_id", "doctor_unavailability.id", "no action"],
       [models.changeRequestEvents, "actor_id", "profiles.id", "no action"],
+      // Plan 70c: conversations go with their user; metrics outlive both, unlinked.
+      [models.aiConversations, "profile_id", "profiles.id", "cascade"],
+      [models.aiRequests, "conversation_id", "ai_conversations.id", "set null"],
+      [models.aiRequests, "profile_id", "profiles.id", "set null"],
     ];
     for (const [table, column, target, onDelete] of expected) {
       assert.deepEqual(fk(table, column), { target, onDelete }, `${getTableName(table)}.${column}`);
@@ -640,7 +666,7 @@ describe("models", () => {
           count++;
         }
       }
-      assert.equal(count, 83);
+      assert.equal(count, 89);
     });
 
     it("every 'one' relation with fields matches a declared foreign key", () => {
@@ -723,6 +749,6 @@ assertType<Equal<models.AppointmentChangeRequest["decidedAt"], Date | null>>();
 assertType<
   Equal<
     RequiredKeys<models.NewAiAction>,
-    "actionType" | "requestedBy" | "payload" | "aiSummary" | "userInput" | "expiresAt"
+    "actionType" | "requestedBy" | "payload" | "aiSummary" | "expiresAt"
   >
 >();

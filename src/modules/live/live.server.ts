@@ -12,7 +12,6 @@ Nothing here logs tokens, user IDs, names or phone numbers. */
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { ALLOWED_ORIGINS } from "../../common/cors";
 import { ANY_SIGNED_IN } from "../../middleware/protect";
 import { verifyAccessToken } from "../../utils/jwt";
 import type { LiveHub } from "./live.hub";
@@ -49,7 +48,8 @@ function reject(socket: Duplex, status: number, reason: string): void {
 
 export function attachLiveServer(server: Server, options: LiveServerOptions): LiveServer {
   const { hub, jwtSecret, clock } = options;
-  const origins = options.allowedOrigins ?? ALLOWED_ORIGINS;
+  // Plan 75: CORS_ALLOWED_ORIGINS, passed in by index.ts. Without a list, every browser Origin is refused.
+  const origins = options.allowedOrigins ?? [];
   const authTimeoutMs = options.authTimeoutMs ?? 5_000;
   const heartbeatMs = options.heartbeatMs ?? 30_000;
   const limit = options.upgradeLimit ?? { windowMs: 60_000, limit: 10 };

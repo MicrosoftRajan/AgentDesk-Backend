@@ -8,7 +8,9 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc -p test",
     "test": "tsx --test test/*.test.ts",
-    "test:pg": "tsx --test --test-concurrency=1 test/pg/*.pg.test.ts"
+    "test:pg": "tsx --test --test-concurrency=1 test/pg/*.pg.test.ts",
+    "eval:ai": "tsx eval/run.ts",
+    "hf:verify": "tsx scripts/hf-verify.ts"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
@@ -27,7 +29,6 @@
     "helmet": "^8.3.0",
     "jose": "^6.2.17",
     "pg": "^8.23.1",
-    "react-is": "^18.3.1",
     "ws": "^8.23.0",
     "zod": "^4.6.7"
   }

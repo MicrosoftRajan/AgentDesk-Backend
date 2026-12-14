@@ -1,26 +1,25 @@
-# Stage 1: compile TypeScript
-FROM node:26-slim AS build
+# Plan 76: built from this folder alone (context ./backend), with its own lockfile. No frontend file is in the context.
+
+# Stage 1: all dependencies (dev included, for tsc)
+FROM node:26-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-COPY backend/package.json backend/
-COPY frontend/package.json frontend/
-COPY frontend/packages/design-tokens/package.json frontend/packages/design-tokens/
-RUN npm ci -w backend --include-workspace-root=false
-COPY backend/tsconfig.json backend/
-COPY backend/src backend/src
-RUN npm run build -w backend
+RUN npm ci
 
-# Stage 2: small runtime image
+# Stage 2: compile TypeScript
+FROM deps AS build
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+# Stage 3: small runtime image, production dependencies only
 FROM node:26-slim
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
-COPY backend/package.json backend/
-COPY frontend/package.json frontend/
-COPY frontend/packages/design-tokens/package.json frontend/packages/design-tokens/
-RUN npm ci -w backend --include-workspace-root=false --omit=dev && npm cache clean --force
-COPY --from=build /app/backend/dist backend/dist
-WORKDIR /app/backend
+RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=build /app/dist ./dist
+# config/env.ts resolves DATABASE_CA_CERT_PATH from /app, so the certificate is mounted read-only at /app/certs at run time.
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \

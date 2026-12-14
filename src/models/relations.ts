@@ -1,6 +1,8 @@
 import { relations } from "drizzle-orm";
 import { actionHistory } from "./action-history";
 import { aiActions } from "./ai-actions";
+import { aiConversations } from "./ai-conversations";
+import { aiRequests } from "./ai-requests";
 import { changeRequestEvents } from "./change-request-events";
 import { appointmentChangeRequests } from "./appointment-change-requests";
 import { appointments } from "./appointments";
@@ -51,6 +53,9 @@ export const profilesRelations = relations(profiles, ({ one, many }) => ({
   /* Plan 55: change requests this login sent (doctor) or decided (admin). */
   requestedChangeRequests: many(appointmentChangeRequests, { relationName: "change_request_requested_by" }),
   decidedChangeRequests: many(appointmentChangeRequests, { relationName: "change_request_decided_by" }),
+  /* Plan 70c: assistant conversation state and request metrics. */
+  aiConversations: many(aiConversations),
+  aiRequests: many(aiRequests),
 }));
 
 export const doctorsRelations = relations(doctors, ({ one, many }) => ({
@@ -247,4 +252,15 @@ export const changeRequestEventsRelations = relations(changeRequestEvents, ({ on
 export const medicalRecordsRelations = relations(medicalRecords, ({ one }) => ({
   patient: one(patients, { fields: [medicalRecords.patientId], references: [patients.id] }),
   uploadedBy: one(profiles, { fields: [medicalRecords.uploadedBy], references: [profiles.id] }),
+}));
+
+/* Plan 70c. */
+export const aiConversationsRelations = relations(aiConversations, ({ one, many }) => ({
+  profile: one(profiles, { fields: [aiConversations.profileId], references: [profiles.id] }),
+  requests: many(aiRequests),
+}));
+
+export const aiRequestsRelations = relations(aiRequests, ({ one }) => ({
+  conversation: one(aiConversations, { fields: [aiRequests.conversationId], references: [aiConversations.id] }),
+  profile: one(profiles, { fields: [aiRequests.profileId], references: [profiles.id] }),
 }));

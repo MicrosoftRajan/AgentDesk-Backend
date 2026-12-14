@@ -1,15 +1,14 @@
-import { errorCode } from "../../common/error-code";
 import { AppError } from "../../common/http";
 import { pageInfo } from "../../common/schemas";
 import type { LiveHub } from "../live/live.hub";
+import { createChangeAnnouncer, type AppointmentNotifier } from "./appointments.announce";
 import type { AppointmentsRepository, ReadScope } from "./appointments.repository";
 import type { AppointmentView, Caller, CommittedChange, PendingChange } from "./appointments.types";
 import type { BookBody, ListAppointmentsQuery, MineQuery, RescheduleBody, VisitStatusBody } from "./appointments.validation";
 import { createAppointmentWriter, type Actor } from "./appointments.writer";
 
-/* Called after a change commits. Push and WhatsApp/SMS plug in here in a later plan. A failure is
-logged by code only and never undoes or fails the saved change. */
-export type AppointmentNotifier = { afterCommit(change: CommittedChange): Promise<void> | void };
+/* Moved to appointments.announce.ts (plan 70d-2); re-exported for existing callers. */
+export type { AppointmentNotifier } from "./appointments.announce";
 
 export type AppointmentsServiceDeps = {
   repo: AppointmentsRepository;
@@ -39,20 +38,8 @@ export function createAppointmentsService(deps: AppointmentsServiceDeps) {
   const { repo } = deps;
   const writer = createAppointmentWriter(deps);
 
-  /* Runs one post-commit step. A failure is logged by error code only and never reaches the caller,
-so every other step still runs and the saved change still returns success. */
-  function safely(label: string, step: () => void) {
-    try {
-      step();
-    } catch (error) {
-      console.error(`${label} failed: ${errorCode(error)}`);
-    }
-  }
-
   /* Only after commit: each live event on its own (IDs only), then the notifier. */
-  function announce(change: CommittedChange) {
-    announceChange(change);
-  }
+  const announce = createChangeAnnouncer(deps);
 
   /* Plan 55b: attaches each appointment's open change request (never the reason). */
   async function withPending<T extends AppointmentView>(views: T[], caller: Caller): Promise<T[]> {
@@ -61,49 +48,6 @@ so every other step still runs and the saved change still returns success. */
     /* A patient is told only once the clinic asks them to confirm a proposal. */
     const visible = (p: PendingChange | undefined) => (p && (caller.role !== "patient" || p.proposed) ? p : null);
     return views.map((v) => ({ ...v, pendingChange: visible(pending.get(v.id)) }));
-  }
-
-  function announceChange(change: CommittedChange) {
-    const hub = deps.live?.hub;
-    if (hub) {
-      const ids = new Set([change.appointment.appointmentId, ...(change.before ? [change.before.appointmentId] : [])]);
-      for (const appointmentId of ids) {
-        safely("Live publish appointment.changed", () =>
-          hub.publish({
-            type: "appointment.changed",
-            appointmentId,
-            doctorProfileId: change.doctorProfileId,
-            patientProfileId: change.patientProfileId,
-          }),
-        );
-      }
-      for (const userId of change.notifiedProfileIds ?? []) {
-        safely("Live publish notifications.changed", () => hub.publish({ type: "notifications.changed", userId }));
-      }
-      /* Plan 55b: a reassign moves the visit to another doctor, so the old day belongs to the old doctor. */
-      const slotDays = new Map<string, { doctorId: string; date: string }>();
-      for (const day of [
-        { doctorId: change.appointment.doctorId, date: change.appointment.date },
-        ...(change.before ? [{ doctorId: change.before.doctorId, date: change.before.date }] : []),
-        ...(change.releasedSlots ?? []),
-      ]) {
-        slotDays.set(`${day.doctorId}:${day.date}`, day);
-      }
-      for (const day of slotDays.values()) {
-        safely("Live publish slots.changed", () => hub.publish({ type: "slots.changed", doctorId: day.doctorId, date: day.date }));
-      }
-      for (const request of change.changedRequests ?? []) {
-        safely("Live publish change_request.changed", () =>
-          hub.publish({ type: "change_request.changed", requestId: request.requestId, doctorProfileId: request.doctorProfileId, patientProfileId: request.patientProfileId }),
-        );
-      }
-    }
-    const notifier = deps.notifier;
-    if (notifier) {
-      Promise.resolve()
-        .then(() => notifier.afterCommit(change))
-        .catch((error: unknown) => console.error(`Appointment notifier failed: ${errorCode(error)}`));
-    }
   }
 
   /* Patients act only on their own record, found from the token. */

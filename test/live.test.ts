@@ -107,23 +107,29 @@ describe("live updates: connection checks", () => {
   });
 
   it("refuses an Origin that is not on the allowlist with 403", async () => {
-    const { url } = await startLive();
+    const { url } = await startLive({ allowedOrigins: ["http://localhost:8081"] });
     const client = connect(url, { Origin: "https://evil.example" });
     assert.equal(await client.rejected, 403);
   });
 
-  it("accepts the Expo web origin and a missing Origin (native app)", async () => {
-    const { url } = await startLive();
+  it("accepts a configured web origin and a missing Origin (native app)", async () => {
+    const { url } = await startLive({ allowedOrigins: ["http://localhost:8081"] });
     const web = connect(url, { Origin: "http://localhost:8081" });
     await web.opened;
     const native = connect(url);
     await native.opened;
   });
 
-  it("plan 64: accepts an extra origin passed in allowedOrigins, and still refuses others", async () => {
-    const { url } = await startLive({ allowedOrigins: ["http://localhost:8081", "http://192.168.1.7:8081"] });
-    await connect(url, { Origin: "http://192.168.1.7:8081" }).opened;
-    assert.equal(await connect(url, { Origin: "http://192.168.1.8:8081" }).rejected, 403);
+  it("plan 75: accepts each origin in allowedOrigins, and still refuses others", async () => {
+    const { url } = await startLive({ allowedOrigins: ["http://localhost:8081", "https://app.example.com"] });
+    await connect(url, { Origin: "https://app.example.com" }).opened;
+    assert.equal(await connect(url, { Origin: "https://other.example.com" }).rejected, 403);
+  });
+
+  it("plan 75: with no allowedOrigins, refuses every browser Origin but still accepts native apps", async () => {
+    const { url } = await startLive();
+    assert.equal(await connect(url, { Origin: "http://localhost:8081" }).rejected, 403);
+    await connect(url).opened;
   });
 
   it("refuses upgrades over the per-IP limit with 429", async () => {
