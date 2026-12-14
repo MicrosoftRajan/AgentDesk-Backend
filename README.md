@@ -459,7 +459,7 @@ See [`eval/README.md`](eval/README.md) for options and reports.
 - A Resend API key and a verified sender address. The process will not start without them.
 - Optional: `COHERE_API_KEY` for the AI features.
 
-Install dependencies from the repository root (`npm install`). This package is the `backend` workspace.
+Install dependencies in this folder (`npm install`). The backend has its own `package-lock.json` (plan 76).
 
 ## Configure
 
@@ -497,7 +497,9 @@ From the repository root, `npm run dev:backend` does the same as `npm run dev`. 
 
 ### Docker
 
-From the repository root. The image holds only `dist/` and production packages. `backend/.env` is passed in at start, and `backend/certs/` is mounted read-only.
+From the repository root. The image builds from `backend/` alone, with its own lockfile (plan 76). No frontend file enters it, and `.dockerignore` is an allow-list. The image holds only `dist/` and production packages. `backend/.env` is passed in at start, and `backend/certs/` is mounted read-only at `/app/certs`. `config/env.ts` resolves `DATABASE_CA_CERT_PATH` from `/app`, so keep that value relative (`certs/…`). To build only the image, run `docker build -t agentdesk-backend ./backend`.
+
+Starting the container connects to the hosted database.
 
 ```bash
 docker compose up -d --build backend

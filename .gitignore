@@ -1,3 +1,6 @@
+# Dependencies (plan 76: the backend has its own lockfile and install).
+node_modules/
+
 # Build output from `npm run build`.
 dist/
 
