@@ -61,6 +61,16 @@ export type ErrorCode =
   | "ACTION_NOT_FOUND"
   | "ACTION_NOT_PENDING"
   | "SELF_DECISION"
+  /* Plan 79: speech-to-text. */
+  | "AUDIO_EMPTY"
+  | "AUDIO_UNREADABLE"
+  | "AUDIO_TOO_SHORT"
+  | "AUDIO_TOO_LONG"
+  | "AUDIO_SILENT"
+  | "ASR_UNAVAILABLE"
+  | "ASR_BUSY"
+  | "ASR_FAILED"
+  | "ASR_TIMEOUT"
   | "INTERNAL_SERVER_ERROR";
 
 

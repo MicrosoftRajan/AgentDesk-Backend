@@ -36,6 +36,8 @@ import { createActionsService } from "./modules/ai/actions.service";
 import { createAssistantRouter } from "./modules/ai/assistant.routes";
 import { createAssistantService, type AssistantDeps } from "./modules/ai/assistant.service";
 import { createServiceClinicReader } from "./modules/ai/tools/clinic";
+import { createAsrRouter } from "./modules/asr/asr.routes";
+import type { AsrService } from "./modules/asr/asr.service";
 
 /* AppDeps is a blueprint for the application's dependencies. 
 It defines that auth is optional, and if provided, 
@@ -71,6 +73,9 @@ export type AppDeps = {
   /* Plan 75: browser origins for CORS and the live WebSocket, from CORS_ALLOWED_ORIGINS. Without a
   list no browser origin is allowed; requests with no Origin (native apps) are unaffected. */
   allowedOrigins?: readonly string[];
+  /* Plan 79: speech-to-text. The service is built once in index.ts, because the shutdown drain and
+  the health monitor must use the same instance (and the same queue) as the routes. */
+  asr?: { service: AsrService; log?: (line: string) => void };
 };
 
 export function createApp(deps: AppDeps = {}): Express {
@@ -276,6 +281,12 @@ export function createApp(deps: AppDeps = {}): Express {
     // Never serve staff accounts without the token check: refuse to start instead.
     if (!guards) throw new Error("Staff API needs auth settings to verify tokens");
     app.use("/api/v1/staff", createStaffRouter({ service: createStaffService({ ...deps.staff, live: deps.live }), protection: createProtection(guards) }));
+  }
+
+  if (deps.asr) {
+    // Never serve speech-to-text without the token check: refuse to start instead.
+    if (!guards) throw new Error("Speech-to-text API needs auth settings to verify tokens");
+    app.use("/api/v1/asr", createAsrRouter({ service: deps.asr.service, protection: createProtection(guards), log: deps.asr.log }));
   }
 
   app.use(notFoundHandler);

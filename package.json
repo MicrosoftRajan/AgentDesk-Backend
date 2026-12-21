@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit && tsc -p test",
     "test": "tsx --test test/*.test.ts",
     "test:pg": "tsx --test --test-concurrency=1 test/pg/*.pg.test.ts",
+    "test:asr": "tsx --test --test-concurrency=1 test/asr-real/*.test.ts",
     "eval:ai": "tsx eval/run.ts",
     "hf:verify": "tsx scripts/hf-verify.ts"
   },
