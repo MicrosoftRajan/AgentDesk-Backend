@@ -70,6 +70,10 @@ describe("parseEnv", () => {
       SUPABASE_URL: undefined,
       SUPABASE_SERVICE_ROLE_KEY: undefined,
       CORS_ALLOWED_ORIGINS: ["http://localhost:8081"],
+      ASR_URL: undefined,
+      ASR_MAX_SECONDS: 60,
+      ASR_TIMEOUT_MS: 60_000,
+      FFMPEG_PATH: "ffmpeg",
     });
     assert.ok(Object.isFrozen(env));
 
@@ -175,6 +179,33 @@ describe("parseEnv", () => {
     assert.equal(parseEnv({ ...base, AI_PATIENT_ASSISTANT: "0" }).AI_PATIENT_ASSISTANT, false);
     assert.equal(parseEnv({ ...base, AI_PATIENT_ASSISTANT: "1" }).AI_PATIENT_ASSISTANT, true);
     for (const bad of ["true", "yes", "2"]) assert.deepEqual(issuesOf({ ...base, AI_PATIENT_ASSISTANT: bad }), ["AI_PATIENT_ASSISTANT must be 1 or 0"]);
+  });
+
+  it("plan 79: speech-to-text settings are optional and checked", () => {
+    const base = { DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS };
+    const env = parseEnv({
+      ...base,
+      ASR_URL: "http://127.0.0.1:8090/",
+      ASR_MAX_SECONDS: "30",
+      ASR_TIMEOUT_MS: "90000",
+      FFMPEG_PATH: "/opt/homebrew/bin/ffmpeg",
+    });
+    assert.equal(env.ASR_URL, "http://127.0.0.1:8090");
+    assert.equal(env.ASR_MAX_SECONDS, 30);
+    assert.equal(env.ASR_TIMEOUT_MS, 90_000);
+    assert.equal(env.FFMPEG_PATH, "/opt/homebrew/bin/ffmpeg");
+    assert.equal(parseEnv({ ...base, ASR_URL: "http://ai-service:8090" }).ASR_URL, "http://ai-service:8090");
+
+    const badUrl = "ASR_URL must be an http:// or https:// origin with no path, e.g. http://127.0.0.1:8090";
+    for (const url of ["http://127.0.0.1:8090/inference", "ftp://host:8090", "http://user:pw@host:8090", "not a url", "http://*.example.com", "http://h:8090/?x=1"]) {
+      assert.deepEqual(issuesOf({ ...base, ASR_URL: url }), [badUrl], url);
+    }
+    assert.deepEqual(issuesOf({ ...base, ASR_MAX_SECONDS: "4" }), ["ASR_MAX_SECONDS must be a whole number from 5 to 120"]);
+    assert.deepEqual(issuesOf({ ...base, ASR_MAX_SECONDS: "121" }), ["ASR_MAX_SECONDS must be a whole number from 5 to 120"]);
+    assert.deepEqual(issuesOf({ ...base, ASR_TIMEOUT_MS: "4999" }), ["ASR_TIMEOUT_MS must be a whole number from 5000 to 300000"]);
+    for (const ffmpeg of ["bin/ffmpeg", "/usr/bin/ff mpeg", "ffmpeg; rm -rf /", "avconv"]) {
+      assert.deepEqual(issuesOf({ ...base, FFMPEG_PATH: ffmpeg }), ["FFMPEG_PATH must be ffmpeg or an absolute path with no spaces"], ffmpeg);
+    }
   });
 
   it("resolves a relative CA path from backend/", () => {

@@ -32,6 +32,8 @@ import { draftTokenKey } from "./modules/ai/assistant.draft-token";
 import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
 import { createCohereProvider } from "./services/llm/cohere.adapter";
 import { CircuitBreaker, withResilience } from "./services/llm/resilience";
+import { createAsrService } from "./modules/asr/asr.service";
+import { createWhisperServerProvider } from "./services/asr/whisper-server.adapter";
 
 let env: Env;
 let authEnv: AuthEnv;
@@ -108,6 +110,16 @@ if (aiSchemaReady) {
   const cardSweeper = createActionsSweeper({ actions: aiActions, clock: () => new Date(), live: { hub: liveHub } });
   setInterval(() => void cardSweeper.sweep(), 60 * 1000).unref();
 }
+// Plan 79: speech-to-text. whisper-server is reached only from here, on a private address (ASR_URL).
+// No ASR_URL → transcribe answers 503 ASR_UNAVAILABLE and status reports { available: false }.
+const asr = createAsrService({
+  provider: env.ASR_URL ? createWhisperServerProvider({ baseUrl: env.ASR_URL }) : undefined,
+  ffmpegPath: env.FFMPEG_PATH,
+  maxSeconds: env.ASR_MAX_SECONDS,
+  timeoutMs: env.ASR_TIMEOUT_MS,
+  patientSurface: () => env.AI_PATIENT_ASSISTANT,
+});
+asr.start();
 startServer(env, [{ name: "database pool", run: database.close }], {
   auth: {
     repo: createDrizzleAuthRepository(database.db),
@@ -189,5 +201,6 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     clock: () => new Date(),
     defer: deferWithSetImmediate,
   },
-});
+  asr: { service: asr },
+}, [{ name: "speech-to-text queue", run: asr.drain }]);
 }

@@ -23,11 +23,15 @@ let shutdownPromise: Promise<void> | undefined;
 
 /* This stores the list of resources that need to be close during server shutdown.. */
 let cleanupTasks: readonly CleanupTask[] = [];
+/* Plan 79: work that must finish answering its callers before the HTTP server can close (the
+speech-to-text queue). Started first at shutdown and awaited together with the HTTP close. */
+let drainTasks: readonly CleanupTask[] = [];
 
 // It starts the server
-export function startServer(env: Env, cleanup: readonly CleanupTask[] = [], deps: AppDeps = {}): Server {
+export function startServer(env: Env, cleanup: readonly CleanupTask[] = [], deps: AppDeps = {}, drain: readonly CleanupTask[] = []): Server {
   const port = env.PORT;
   cleanupTasks = cleanup;
+  drainTasks = drain;
 
   /* CreateServer() -> It creates the HTTP Server around App, createApp() -> it provide all the req dependencies need to create an Express App */
   server = createServer(createApp(deps));
@@ -83,6 +87,17 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
   shutdownPromise = (async () => {
     let exitCode = 0; // Successful Shutdown
 
+    /* Plan 79: drains start first, because server.close() waits for in-flight requests and a drain
+    is what answers them (for example a transcription still in the queue). */
+    const drains = Promise.all(
+      drainTasks.map((task) =>
+        task.run().catch((error: unknown) => {
+          exitCode = 1;
+          console.error(`Drain "${task.name}" failed: ${errorCode(error)}`);
+        }),
+      ),
+    );
+
     try {
       await liveServer?.close();
     } catch (error) {
@@ -96,6 +111,7 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
       exitCode = 1; //
       console.error(`HTTP server close failed: ${errorCode(error)}`);
     }
+    await drains;
 
     for (const task of cleanupTasks) {
       try {
@@ -114,9 +130,26 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
 }
 
 function closeHttpServer(): Promise<void> {
+  return server ? closeServerGracefully(server) : Promise.resolve();
+}
+
+/* Stops accepting connections and resolves once every connection has closed.
+Plan 79: a keep-alive connection whose request was still running when close() started (for example a
+transcription answered by the drain) only becomes idle later. Idle connections are closed again every
+100 ms until the server has closed, so shutdown never waits for a client's keep-alive timeout. The
+interval is cleared in close()'s callback, which Node calls on success and on error; it is never
+created for a server that isn't listening, and it is unref()'d so it can't hold the process open.
+Exported for tests. */
+export function closeServerGracefully(target: Server, sweepMs = 100): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (!server?.listening) return resolve();
-    server.close((error) => (error ? reject(error) : resolve()));
-    server.closeIdleConnections();
+    if (!target.listening) return resolve();
+    const idleSweep = setInterval(() => target.closeIdleConnections(), sweepMs);
+    idleSweep.unref();
+    target.close((error) => {
+      clearInterval(idleSweep);
+      if (error) reject(error);
+      else resolve();
+    });
+    target.closeIdleConnections();
   });
 }

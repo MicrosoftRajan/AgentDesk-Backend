@@ -25,6 +25,15 @@ export type Env = Readonly<{
   /* Plan 75. Required: the only browser origins that CORS and the live WebSocket accept. Native apps
   send no Origin and are not affected. Never "*". */
   CORS_ALLOWED_ORIGINS: readonly string[];
+  /* Plan 79. Optional: the whisper-server origin (http://127.0.0.1:8090 locally, http://ai-service:8090 in
+  Docker). Without it the speech-to-text routes answer 503. The model path is never known here. */
+  ASR_URL: string | undefined;
+  /* Plan 79: the longest recording accepted, in seconds (decoded audio, not the file's header). */
+  ASR_MAX_SECONDS: number;
+  /* Plan 79: how long a client waits, counted from arrival. It never aborts the upstream request. */
+  ASR_TIMEOUT_MS: number;
+  /* Plan 79: the FFmpeg binary, "ffmpeg" (found on PATH) or an absolute path. */
+  FFMPEG_PATH: string;
 }>;
 
 type Source = Record<string, string | undefined>;
@@ -117,6 +126,22 @@ export function parseEnv(source: Source): Env {
     issues.push("EXTRA_WEB_ORIGINS was replaced by CORS_ALLOWED_ORIGINS; move its origins there");
   }
 
+  // Plan 79: speech-to-text (optional). An origin only, like the CORS entries: no path, query or credentials.
+  const asrUrlRaw = read("ASR_URL");
+  let ASR_URL: string | undefined;
+  if (asrUrlRaw !== undefined) {
+    ASR_URL = toWebOrigin(asrUrlRaw);
+    if (ASR_URL === undefined) {
+      issues.push("ASR_URL must be an http:// or https:// origin with no path, e.g. http://127.0.0.1:8090");
+    }
+  }
+  const ASR_MAX_SECONDS = integer("ASR_MAX_SECONDS", 60, 5, 120);
+  const ASR_TIMEOUT_MS = integer("ASR_TIMEOUT_MS", 60_000, 5_000, 300_000);
+  const FFMPEG_PATH = read("FFMPEG_PATH") ?? "ffmpeg";
+  if (FFMPEG_PATH !== "ffmpeg" && !/^\/[^\s]+$/.test(FFMPEG_PATH)) {
+    issues.push("FFMPEG_PATH must be ffmpeg or an absolute path with no spaces");
+  }
+
   const DATABASE_URL = read("DATABASE_URL");
   if (DATABASE_URL === undefined) {
     issues.push("DATABASE_URL is required");
@@ -153,6 +178,10 @@ export function parseEnv(source: Source): Env {
     SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY,
     CORS_ALLOWED_ORIGINS: Object.freeze(CORS_ALLOWED_ORIGINS),
+    ASR_URL,
+    ASR_MAX_SECONDS,
+    ASR_TIMEOUT_MS,
+    FFMPEG_PATH,
   });
 }
 
