@@ -25,12 +25,20 @@ export function createStaffController(service: StaffService) {
       sendData(res, 200, { member: await service.get(idOf(input)) });
     },
     create: async (_req, res) => {
-      const { input } = checked(res);
-      sendData(res, 201, { member: await service.create(input.body as CreateStaffBody) });
+      const { caller, input } = checked(res);
+      sendData(res, 201, { member: await service.create(caller, input.body as CreateStaffBody) });
     },
     resendInvite: async (_req, res) => {
       const { input } = checked(res);
       sendData(res, 202, { member: await service.resendInvite(idOf(input)) });
+    },
+    disable: async (_req, res) => {
+      const { caller, input } = checked(res);
+      sendData(res, 200, { member: await service.disable(caller, idOf(input)) });
+    },
+    enable: async (_req, res) => {
+      const { caller, input } = checked(res);
+      sendData(res, 200, { member: await service.enable(caller, idOf(input)) });
     },
     changeRole: async (_req, res) => {
       const { caller, input } = checked(res);

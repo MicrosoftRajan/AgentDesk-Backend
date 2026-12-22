@@ -1,7 +1,7 @@
-import { and, asc, count, eq, ilike, inArray, isNull, or, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, gt, gte, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { uniqueViolation } from "../../common/db-errors";
 import type { Database } from "../../config/database";
-import { doctors, passwordResetTokens, profiles, refreshTokens, users } from "../../models";
+import { appointments, doctors, passwordResetTokens, profiles, refreshTokens, securityEvents, users } from "../../models";
 import { DuplicateAccountError } from "../auth/auth.repository";
 import { INVITE_PENDING_HASH, STAFF_ROLES, type DoctorDetails, type StaffMember, type StaffRole, type SwitchableRole } from "./staff.types";
 
@@ -15,9 +15,14 @@ export type NewStaffMember = {
   role: StaffRole;
   doctor?: DoctorDetails;
   invite: { tokenHash: string; expiresAt: Date };
+  /* The admin who added them, for the security history (plan 82). */
+  actorId: string;
 };
 
 export type ChangeRoleResult = { status: "ok"; member: StaffMember } | { status: "not_found" } | { status: "not_allowed" } | { status: "last_admin" };
+
+/* not_admin: the caller was demoted or disabled after their request was let in. */
+export type SetDisabledResult = { status: "ok"; member: StaffMember; changed: boolean } | { status: "not_found" } | { status: "not_admin" } | { status: "last_admin" };
 
 export interface StaffRepository {
   list(filter: { search?: string; role?: StaffRole; limit: number; offset: number }): Promise<{ items: StaffMember[]; total: number }>;
@@ -28,8 +33,13 @@ export interface StaffRepository {
   /* A fresh invitation link: earlier unused links stop working. */
   replaceInviteToken(input: { userId: string; tokenHash: string; expiresAt: Date; now: Date }): Promise<void>;
   /* Locks every admin profile, so two admins demoting each other at once can't leave zero admins.
-  On success, the person's refresh tokens are revoked in the same transaction. */
-  changeRole(input: { id: string; role: SwitchableRole; now: Date }): Promise<ChangeRoleResult>;
+  On success, the person's sessions end in the same transaction. */
+  changeRole(input: { id: string; actorId: string; role: SwitchableRole; now: Date }): Promise<ChangeRoleResult>;
+  /* Plan 82. Disabling ends every session and cancels open links in one transaction; the last active admin
+  can't be disabled. Enabling only lets the person sign in again. */
+  setDisabled(input: { id: string; actorId: string; disabled: boolean; now: Date }): Promise<SetDisabledResult>;
+  /* A doctor's visits from now on that still have to happen. `time` is HH:MM on `date`. */
+  countUpcomingVisits(doctorId: string, from: { date: string; time: string }): Promise<number>;
 }
 
 type Db = Database["db"];
@@ -43,6 +53,7 @@ const memberColumns = {
   phone: profiles.phone,
   role: profiles.role,
   passwordHash: users.passwordHash,
+  disabledAt: users.disabledAt,
   emailVerifiedAt: users.emailVerifiedAt,
   doctorId: doctors.id,
   createdAt: users.createdAt,
@@ -55,6 +66,7 @@ type MemberRow = {
   phone: string | null;
   role: StaffMember["role"];
   passwordHash: string;
+  disabledAt: Date | null;
   emailVerifiedAt: Date | null;
   doctorId: string | null;
   createdAt: Date;
@@ -69,6 +81,7 @@ export function toMember(row: MemberRow): StaffMember {
     phone: row.phone,
     role: row.role,
     invitePending: row.passwordHash === INVITE_PENDING_HASH,
+    disabled: row.disabledAt !== null,
     emailVerified: row.emailVerifiedAt !== null,
     doctorId: row.doctorId,
     createdAt: row.createdAt.toISOString(),
@@ -83,6 +96,29 @@ export function createDrizzleStaffRepository(db: Db): StaffRepository {
     const [row] = await base(tx).where(eq(profiles.id, id)).limit(1);
     return row ? toMember(row) : undefined;
   }
+
+  type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+  /* Locks every active admin's profile (sorted, so concurrent changes queue instead of deadlocking). */
+  const lockActiveAdmins = async (tx: Tx) => {
+    await tx.select({ id: profiles.id }).from(profiles).where(eq(profiles.role, "admin")).orderBy(asc(profiles.id)).for("update");
+    // Read again after the locks: another admin may have been disabled or demoted while this one waited.
+    const rows = await tx
+      .select({ id: profiles.id })
+      .from(profiles)
+      .innerJoin(users, and(eq(users.id, profiles.id), isNull(users.disabledAt)))
+      .where(eq(profiles.role, "admin"));
+    return rows.map((r) => r.id);
+  };
+
+  /* Stops access tokens (the version) and sessions (refresh tokens). The users row is locked first. */
+  const endSessions = async (tx: Tx, id: string, now: Date, disabledAt?: Date) => {
+    await tx.update(users).set({ tokenVersion: sql`${users.tokenVersion} + 1`, ...(disabledAt ? { disabledAt } : {}) }).where(eq(users.id, id));
+    await tx
+      .update(refreshTokens)
+      .set({ revokedAt: now })
+      .where(and(eq(refreshTokens.userId, id), isNull(refreshTokens.revokedAt)));
+  };
 
   return {
     async list(filter) {
@@ -120,6 +156,7 @@ export function createDrizzleStaffRepository(db: Db): StaffRepository {
             });
           }
           await tx.insert(passwordResetTokens).values({ userId: user!.id, tokenHash: input.invite.tokenHash, expiresAt: input.invite.expiresAt });
+          await tx.insert(securityEvents).values({ event: "staff_created", actorId: input.actorId, targetId: user!.id });
           return user!.id;
         });
       } catch (error) {
@@ -142,15 +179,9 @@ export function createDrizzleStaffRepository(db: Db): StaffRepository {
         await tx.insert(passwordResetTokens).values({ userId, tokenHash, expiresAt });
       }),
 
-    changeRole: ({ id, role, now }) =>
+    changeRole: ({ id, actorId, role, now }) =>
       db.transaction(async (tx): Promise<ChangeRoleResult> => {
-        // Lock the admins first (sorted, so concurrent changes queue instead of deadlocking).
-        const admins = await tx
-          .select({ id: profiles.id })
-          .from(profiles)
-          .where(eq(profiles.role, "admin"))
-          .orderBy(asc(profiles.id))
-          .for("update");
+        const admins = await lockActiveAdmins(tx);
         const [target] = await tx.select({ role: profiles.role }).from(profiles).where(eq(profiles.id, id)).for("update");
         if (!target) return { status: "not_found" };
         if (target.role !== "admin" && target.role !== "receptionist") return { status: "not_allowed" };
@@ -158,15 +189,50 @@ export function createDrizzleStaffRepository(db: Db): StaffRepository {
           const member = await findById(id, tx);
           return { status: "ok", member: member! };
         }
-        if (target.role === "admin" && admins.length <= 1) return { status: "last_admin" };
+        if (target.role === "admin" && admins.every((admin) => admin === id)) return { status: "last_admin" };
 
         await tx.update(profiles).set({ role, updatedAt: now }).where(eq(profiles.id, id));
-        await tx
-          .update(refreshTokens)
-          .set({ revokedAt: now })
-          .where(and(eq(refreshTokens.userId, id), isNull(refreshTokens.revokedAt)));
+        await endSessions(tx, id, now);
+        await tx.insert(securityEvents).values({ event: "staff_role_changed", actorId, targetId: id });
         const member = await findById(id, tx);
         return { status: "ok", member: member! };
       }),
+
+    setDisabled: ({ id, actorId, disabled, now }) =>
+      db.transaction(async (tx): Promise<SetDisabledResult> => {
+        const admins = await lockActiveAdmins(tx);
+        if (!admins.includes(actorId)) return { status: "not_admin" };
+        await tx.select({ id: users.id }).from(users).where(eq(users.id, id)).for("update");
+        const member = await findById(id, tx);
+        if (!member || !(STAFF_ROLES as readonly string[]).includes(member.role)) return { status: "not_found" };
+        if (member.disabled === disabled) return { status: "ok", member, changed: false };
+        if (disabled && member.role === "admin" && admins.every((admin) => admin === id)) return { status: "last_admin" };
+
+        if (disabled) {
+          await endSessions(tx, id, now, now);
+          await tx
+            .update(passwordResetTokens)
+            .set({ usedAt: now })
+            .where(and(eq(passwordResetTokens.userId, id), isNull(passwordResetTokens.usedAt)));
+        } else {
+          await tx.update(users).set({ disabledAt: null }).where(eq(users.id, id));
+        }
+        await tx.insert(securityEvents).values({ event: disabled ? "staff_disabled" : "staff_enabled", actorId, targetId: id });
+        return { status: "ok", member: { ...member, disabled }, changed: true };
+      }),
+
+    async countUpcomingVisits(doctorId, from) {
+      const [row] = await db
+        .select({ total: count() })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.doctorId, doctorId),
+            eq(appointments.status, "scheduled"),
+            or(gt(appointments.appointmentDate, from.date), and(eq(appointments.appointmentDate, from.date), gte(appointments.startTime, from.time))),
+          ),
+        );
+      return row?.total ?? 0;
+    },
   };
 }

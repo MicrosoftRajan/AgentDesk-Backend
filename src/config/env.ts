@@ -34,6 +34,9 @@ export type Env = Readonly<{
   ASR_TIMEOUT_MS: number;
   /* Plan 79: the FFmpeg binary, "ffmpeg" (found on PATH) or an absolute path. */
   FFMPEG_PATH: string;
+  /* Plan 81: how many reverse proxies stand in front of this server. 0 (the default) ignores
+  X-Forwarded-For. Set it to the exact number: too high lets clients choose their own address. */
+  TRUST_PROXY_HOPS: number;
 }>;
 
 type Source = Record<string, string | undefined>;
@@ -142,6 +145,8 @@ export function parseEnv(source: Source): Env {
     issues.push("FFMPEG_PATH must be ffmpeg or an absolute path with no spaces");
   }
 
+  const TRUST_PROXY_HOPS = integer("TRUST_PROXY_HOPS", 0, 0, 5);
+
   const DATABASE_URL = read("DATABASE_URL");
   if (DATABASE_URL === undefined) {
     issues.push("DATABASE_URL is required");
@@ -182,6 +187,7 @@ export function parseEnv(source: Source): Env {
     ASR_MAX_SECONDS,
     ASR_TIMEOUT_MS,
     FFMPEG_PATH,
+    TRUST_PROXY_HOPS,
   });
 }
 

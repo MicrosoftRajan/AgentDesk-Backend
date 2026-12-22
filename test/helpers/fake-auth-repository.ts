@@ -34,6 +34,11 @@ export class FakeAuthRepository implements AuthRepository {
     return this.clone(this.accounts.get(id));
   }
 
+  async findAccess(id: string) {
+    const a = this.accounts.get(id);
+    return a ? { role: a.role, tokenVersion: a.tokenVersion, disabled: a.disabled } : undefined;
+  }
+
   async createAccount(input: NewAccount) {
     const all = [...this.accounts.values()];
     if (all.some((a) => a.email.toLowerCase() === input.email.toLowerCase())) throw new DuplicateAccountError("email");
@@ -49,19 +54,24 @@ export class FakeAuthRepository implements AuthRepository {
       role: input.role,
       languagePreference: "en",
       avatarUrl: null,
+      tokenVersion: 0,
+      disabled: false,
     };
     this.accounts.set(account.id, account);
     this.verificationTokens.push({ id: randomUUID(), userId: account.id, ...input.verification, usedAt: null });
     return this.clone(account)!;
   }
 
-  async createSession(input: { userId: string; tokenHash: string; expiresAt: Date }) {
+  async createSession({ tokenVersion, ...input }: { userId: string; tokenVersion: number; tokenHash: string; expiresAt: Date }) {
+    const account = this.accounts.get(input.userId);
+    if (!account || account.disabled || account.tokenVersion !== tokenVersion) return false;
     this.refreshTokens.push({ id: randomUUID(), familyId: randomUUID(), revokedAt: null, replacedById: null, ...input });
+    return true;
   }
 
   async rotateRefreshToken({ tokenHash, newTokenHash, now }: { tokenHash: string; newTokenHash: string; now: Date }): Promise<RotateResult> {
     const row = this.refreshTokens.find((r) => r.tokenHash === tokenHash);
-    if (!row) return { status: "invalid" };
+    if (!row || this.accounts.get(row.userId)?.disabled) return { status: "invalid" };
     if (row.revokedAt) {
       for (const r of this.refreshTokens) if (r.familyId === row.familyId && !r.revokedAt) r.revokedAt = now;
       return { status: "reused", familyId: row.familyId };
@@ -95,9 +105,10 @@ export class FakeAuthRepository implements AuthRepository {
 
   async resetPassword({ tokenHash, passwordHash, now }: { tokenHash: string; passwordHash: string; now: Date }): Promise<ConsumeResult> {
     const row = this.resetTokens.find((t) => t.tokenHash === tokenHash);
-    if (!row || row.usedAt || row.expiresAt <= now) return { status: "invalid" };
-    const account = this.accounts.get(row.userId)!;
+    const account = row && this.accounts.get(row.userId);
+    if (!row || !account || account.disabled || row.usedAt || row.expiresAt <= now) return { status: "invalid" };
     account.passwordHash = passwordHash;
+    account.tokenVersion++;
     account.emailVerifiedAt ??= now;
     for (const t of this.resetTokens) if (t.userId === row.userId && !t.usedAt) t.usedAt = now;
     for (const r of this.refreshTokens) if (r.userId === row.userId && !r.revokedAt) r.revokedAt = now;

@@ -12,7 +12,9 @@ Nothing here logs tokens, user IDs, names or phone numbers. */
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import { tokenIsCurrent, type CurrentAccess } from "../../middleware/authenticate";
 import { ANY_SIGNED_IN } from "../../middleware/protect";
+import { clientIpKey } from "../../utils/client-ip";
 import { verifyAccessToken } from "../../utils/jwt";
 import type { LiveHub } from "./live.hub";
 import { authMessage, MAX_MESSAGE_BYTES } from "./live.validation";
@@ -36,6 +38,9 @@ export type LiveServerOptions = {
   authTimeoutMs?: number;
   heartbeatMs?: number;
   upgradeLimit?: { windowMs: number; limit: number };
+  /* Plan 81: the same stored-role check and proxy setting as the API. */
+  currentAccess?: CurrentAccess;
+  trustProxyHops?: number;
 };
 
 export type LiveServer = { close: () => Promise<void> };
@@ -44,6 +49,15 @@ type Alive = WebSocket & { isAlive?: boolean };
 
 function reject(socket: Duplex, status: number, reason: string): void {
   socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+
+/* undefined for a path that can't be parsed ("//" for example): new URL() throws on it (plan 81). */
+function pathOf(url: string | undefined): string | undefined {
+  try {
+    return new URL(url ?? "/", "http://localhost").pathname;
+  } catch {
+    return undefined;
+  }
 }
 
 export function attachLiveServer(server: Server, options: LiveServerOptions): LiveServer {
@@ -76,7 +90,12 @@ export function attachLiveServer(server: Server, options: LiveServerOptions): Li
   sweep.unref();
 
   function onUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    // Plan 81: Node hands over the raw socket with no error listener. Without one, a client that resets
+    // the connection while it is being refused raises an unhandled error and ends the process.
+    socket.on("error", () => socket.destroy());
+
+    const path = pathOf(req.url);
+    if (path === undefined) return reject(socket, 400, "Bad Request");
     if (path !== LIVE_PATH) return reject(socket, 404, "Not Found");
 
     // 1. CORS: browsers always send Origin; native apps send none.
@@ -84,7 +103,7 @@ export function attachLiveServer(server: Server, options: LiveServerOptions): Li
     if (origin !== undefined && !origins.includes(origin)) return reject(socket, 403, "Forbidden");
 
     // 2. Rate limit on upgrade attempts.
-    if (!allowAttempt(req.socket.remoteAddress ?? "unknown")) return reject(socket, 429, "Too Many Requests");
+    if (!allowAttempt(clientIpKey(req, options.trustProxyHops ?? 0))) return reject(socket, 429, "Too Many Requests");
 
     wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws as Alive));
   }
@@ -123,7 +142,13 @@ export function attachLiveServer(server: Server, options: LiveServerOptions): Li
       if (!parsed?.success) return ws.close(CLOSE.invalidMessage, "Invalid message");
 
       // 3. Login token.
-      void verifyAccessToken(parsed.data.token, jwtSecret, clock()).then(
+      void verifyAccessToken(parsed.data.token, jwtSecret, clock())
+        .then(async (claims) => {
+          // Plan 81: an account that has changed since the token was made, or that can't be read, is refused below.
+          if (!(await tokenIsCurrent(claims, options.currentAccess))) throw new Error("stale token");
+          return claims;
+        })
+        .then(
         (claims) => {
           if (ws.readyState !== ws.OPEN) return;
           clearTimeout(authTimer);

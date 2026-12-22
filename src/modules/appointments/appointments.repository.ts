@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, gt, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { uniqueViolation } from "../../common/db-errors";
 import type { Database } from "../../config/database";
-import { actionHistory, aiActions, appointmentChangeRequests, appointments, doctors, notifications, patients, prescriptionItems, prescriptions, profiles } from "../../models";
+import { actionHistory, aiActions, appointmentChangeRequests, appointments, doctorAvailable, doctors, notifications, patients, prescriptionItems, prescriptions, profiles } from "../../models";
 import type { ActionType, AppointmentStatus, NotificationType } from "../../models/enums";
 import { createChangeRequestsTx, type ChangeRequestsTx } from "../change-requests/change-requests.repository";
 import { createSlotQueries, HOLDING_STATUS, type DoctorsRepository } from "../doctors/doctors.repository";
@@ -222,7 +222,7 @@ function createTx(tx: Tx): AppointmentsTx {
 
     async findDoctor(id) {
       const [row] = await tx
-        .select({ isActive: doctors.isActive, profileId: doctors.profileId })
+        .select({ isActive: doctorAvailable, profileId: doctors.profileId })
         .from(doctors)
         .where(eq(doctors.id, id))
         .limit(1);

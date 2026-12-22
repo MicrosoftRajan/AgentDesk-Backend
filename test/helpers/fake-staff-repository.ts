@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { UserRole } from "../../src/models/enums";
 import { DuplicateAccountError } from "../../src/modules/auth/auth.repository";
-import type { ChangeRoleResult, NewStaffMember, StaffRepository } from "../../src/modules/staff/staff.repository";
+import type { ChangeRoleResult, NewStaffMember, SetDisabledResult, StaffRepository } from "../../src/modules/staff/staff.repository";
+import type { FakeAuthRepository } from "./fake-auth-repository";
 import { STAFF_ROLES, type StaffMember, type SwitchableRole } from "../../src/modules/staff/staff.types";
 
 /* In-memory staff accounts for the plan 40 API tests. Mirrors the Drizzle repository's rules. */
@@ -9,6 +10,9 @@ export class FakeStaffRepository implements StaffRepository {
   readonly members = new Map<string, StaffMember>();
   readonly inviteTokens: Array<{ userId: string; tokenHash: string; expiresAt: Date; usedAt: Date | null }> = [];
   readonly refreshTokens: Array<{ userId: string; revokedAt: Date | null }> = [];
+  /* Plan 82: the login side of the same accounts, when a test needs both (one users row in the database). */
+  auth?: FakeAuthRepository;
+  upcomingVisits = 0;
   readonly doctorRows: Array<{ profileId: string; specialization: string }> = [];
 
   add(id: string, role: UserRole, extra: Partial<StaffMember> = {}) {
@@ -19,6 +23,7 @@ export class FakeStaffRepository implements StaffRepository {
       phone: null,
       role,
       invitePending: false,
+      disabled: false,
       emailVerified: true,
       doctorId: role === "doctor" ? randomUUID() : null,
       createdAt: "2026-11-01T00:00:00.000Z",
@@ -70,10 +75,37 @@ export class FakeStaffRepository implements StaffRepository {
     if (!target) return { status: "not_found" };
     if (target.role !== "admin" && target.role !== "receptionist") return { status: "not_allowed" };
     if (target.role === role) return { status: "ok", member: { ...target } };
-    const admins = [...this.members.values()].filter((m) => m.role === "admin").length;
-    if (target.role === "admin" && admins <= 1) return { status: "last_admin" };
+    if (target.role === "admin" && this.otherActiveAdmins(id) === 0) return { status: "last_admin" };
     target.role = role;
+    const account = this.auth?.accounts.get(id);
+    if (account) Object.assign(account, { role, tokenVersion: account.tokenVersion + 1 });
     for (const r of this.refreshTokens) if (r.userId === id && !r.revokedAt) r.revokedAt = now;
     return { status: "ok", member: { ...target } };
+  }
+
+  async setDisabled({ id, actorId, disabled, now }: { id: string; actorId: string; disabled: boolean; now: Date }): Promise<SetDisabledResult> {
+    const actor = this.members.get(actorId);
+    if (!actor || actor.role !== "admin" || actor.disabled) return { status: "not_admin" };
+    const target = this.members.get(id);
+    if (!target || target.role === "patient") return { status: "not_found" };
+    if (target.disabled === disabled) return { status: "ok", member: { ...target }, changed: false };
+    if (disabled && target.role === "admin" && this.otherActiveAdmins(id) === 0) return { status: "last_admin" };
+    target.disabled = disabled;
+    const account = this.auth?.accounts.get(id);
+    if (account) account.disabled = disabled;
+    if (disabled) {
+      if (account) account.tokenVersion++;
+      for (const list of [this.refreshTokens, this.auth?.refreshTokens ?? []]) for (const r of list) if (r.userId === id && !r.revokedAt) r.revokedAt = now;
+      for (const list of [this.inviteTokens, this.auth?.resetTokens ?? []]) for (const r of list) if (r.userId === id && !r.usedAt) r.usedAt = now;
+    }
+    return { status: "ok", member: { ...target }, changed: true };
+  }
+
+  async countUpcomingVisits() {
+    return this.upcomingVisits;
+  }
+
+  private otherActiveAdmins(id: string) {
+    return [...this.members.values()].filter((m) => m.id !== id && m.role === "admin" && !m.disabled).length;
   }
 }

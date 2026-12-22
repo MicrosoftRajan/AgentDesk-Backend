@@ -22,7 +22,7 @@ import { CARE_WINDOW_YEARS } from "../patients/patients.service";
 import type { CareScope } from "../patients/patients.repository";
 import { detectRecordMime } from "./file-signature";
 import type { MedicalRecordsRepository } from "./medical-records.repository";
-import { StorageError, type RecordStorage } from "./medical-records.storage";
+import { STORAGE_TIMED_OUT, StorageError, type RecordStorage } from "./medical-records.storage";
 import type { Caller, RecordRow, RecordSnapshot, RecordView } from "./medical-records.types";
 import type { CreateRecordBody, ListRecordsQuery } from "./medical-records.validation";
 
@@ -75,9 +75,11 @@ export function createMedicalRecordsService(deps: MedicalRecordsServiceDeps) {
     return id;
   }
 
-  /* Best effort: a failure here leaves a hidden row the sweeper finishes later. Never throws. */
+  /* Best effort: a failure here leaves a hidden row the sweeper finishes later. Never throws.
+  Plan 81: a record that is ready is left alone, whatever this request saw earlier. */
   async function cleanUp(row: RecordRow, removeObject: boolean) {
     try {
+      if ((await repo.findOwned(row.id, row.patientId))?.status === "ready") return;
       if (removeObject) await storage.remove(row.storageKey);
       await repo.remove(row.id);
     } catch (error) {
@@ -146,8 +148,12 @@ export function createMedicalRecordsService(deps: MedicalRecordsServiceDeps) {
       try {
         await storage.put(row.storageKey, bytes, row.mimeType);
       } catch (error) {
-        // Nothing was stored (put never overwrites): remove the hidden row.
-        await cleanUp(row, false);
+        const status = error instanceof StorageError ? error.status : undefined;
+        // Plan 81: another request already stored this record's file; the row and the file are its own.
+        if (status === 409) throw new AppError(409, "RECORD_NOT_PENDING", "This record already has its file");
+        // Refused by Storage: nothing was stored, so remove the hidden row. With no clear answer the
+        // file may exist, so the hidden row stays and the sweeper removes both.
+        if (error instanceof AppError || (status !== undefined && status !== STORAGE_TIMED_OUT)) await cleanUp(row, false);
         if (!(error instanceof AppError)) console.error(`Medical record upload failed: ${error instanceof StorageError ? error.status : errorCode(error)}`);
         throw storageFailed(error);
       }
@@ -229,6 +235,7 @@ export function createMedicalRecordsService(deps: MedicalRecordsServiceDeps) {
         const rows = await repo.stale(new Date(clock().getTime() - STALE_AFTER_MS), limit);
         for (const row of rows) {
           try {
+            if (!(await repo.claimForSweep(row.id))) continue;
             await storage.remove(row.storageKey);
             await repo.remove(row.id);
             done++;

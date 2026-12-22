@@ -224,6 +224,7 @@ describe("persistent inference: health probes", () => {
 describe("persistent inference: backends that die", () => {
   it("restart: A dies while waiting on the lock; B's first request waits behind A's leftover, using one connection", async () => {
     const target = await startFake({ inferenceMs: 100, preAbortMs: 40 });
+    target.config.holdOthers = true; // plan 81: released below, not after a fixed time that a busy machine can miss
     const holder = rawInference(target, "holder", 500); // like a long curl holding the model
     await waitFor(() => target.lock.isHeld);
     const a = await dyingBackend(target);
@@ -232,7 +233,10 @@ describe("persistent inference: backends that die", () => {
     assert.equal(a.record.state, "waiting", "a leftover can't be cancelled while it waits");
 
     const b = backend(target);
-    const reply = await b.transcribe();
+    const sent = b.transcribe();
+    await waitFor(() => target.backend().length === 2); // B is waiting behind A's leftover
+    target.config.holdOthers = false;
+    const reply = await sent;
     assert.equal(reply.status, 200);
     assert.equal(await holder, 200);
     assert.equal(a.record.state, "aborted", "the leftover stopped at its first abort check once it got the lock");
@@ -243,6 +247,7 @@ describe("persistent inference: backends that die", () => {
 
   it("crash loop (the known limit): 3 dead backends leave 3 leftovers; each clears at its first abort check, and the live backend adds none", async () => {
     const target = await startFake({ inferenceMs: 100, preAbortMs: 40 });
+    target.config.holdOthers = true; // plan 81: starting 3 processes can take longer than any fixed hold
     const holder = rawInference(target, "holder", 600);
     await waitFor(() => target.lock.isHeld);
     const dead: InferenceRecord[] = [];
@@ -253,7 +258,10 @@ describe("persistent inference: backends that die", () => {
       dead.push(d.record);
     }
     const live = backend(target);
-    const reply = await live.transcribe();
+    const sent = live.transcribe();
+    await waitFor(() => target.backend().length === 4); // the live request is waiting behind the 3 leftovers
+    target.config.holdOthers = false;
+    const reply = await sent;
     assert.equal(reply.status, 200);
     assert.equal(await holder, 200);
     await target.settled();

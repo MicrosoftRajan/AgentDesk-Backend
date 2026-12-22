@@ -65,7 +65,14 @@ export class FakeMedicalRecordsRepository implements MedicalRecordsRepository {
 
   async remove(id: string) {
     this.maybeFail("remove");
-    this.rows.delete(id);
+    if (this.rows.get(id)?.status !== "ready") this.rows.delete(id);
+  }
+
+  async claimForSweep(id: string) {
+    const row = this.rows.get(id);
+    if (!row || row.status === "ready") return false;
+    this.rows.set(id, { ...row, status: "deleting" });
+    return true;
   }
 
   async listReady(patientId: string, limit: number, offset: number) {

@@ -74,6 +74,7 @@ describe("parseEnv", () => {
       ASR_MAX_SECONDS: 60,
       ASR_TIMEOUT_MS: 60_000,
       FFMPEG_PATH: "ffmpeg",
+      TRUST_PROXY_HOPS: 0,
     });
     assert.ok(Object.isFrozen(env));
 

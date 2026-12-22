@@ -3,10 +3,10 @@
 ChangeRequestsTx: the steps that run inside the appointment writer's transaction (the same Drizzle `tx`
 as the appointment rows, history and notifications), so a step commits whole or not at all.
 ChangeRequestsRepository: reads outside a transaction, for lists and details. */
-import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { uniqueViolation } from "../../common/db-errors";
 import type { Database } from "../../config/database";
-import { appointmentChangeRequests, appointments, changeRequestEvents, doctors, patients, profiles } from "../../models";
+import { appointmentChangeRequests, appointments, changeRequestEvents, doctorAvailable, doctors, patients, profiles, users } from "../../models";
 import type { AppointmentChangeRequest } from "../../models/appointment-change-requests";
 import type { ChangeRequestKind, ChangeRequestStatus, UserRole } from "../../models/enums";
 
@@ -281,7 +281,12 @@ export function createChangeRequestsTx(tx: Tx | Runner): ChangeRequestsTx {
     },
 
     async listAdminProfileIds() {
-      const rows = await db.select({ id: profiles.id }).from(profiles).where(eq(profiles.role, "admin")).orderBy(asc(profiles.id));
+      const rows = await db
+        .select({ id: profiles.id })
+        .from(profiles)
+        .innerJoin(users, and(eq(users.id, profiles.id), isNull(users.disabledAt)))
+        .where(eq(profiles.role, "admin"))
+        .orderBy(asc(profiles.id));
       return rows.map((r) => r.id);
     },
 
@@ -290,7 +295,7 @@ export function createChangeRequestsTx(tx: Tx | Runner): ChangeRequestsTx {
         .select({
           id: doctors.id,
           profileId: doctors.profileId,
-          isActive: doctors.isActive,
+          isActive: doctorAvailable,
           fullName: profiles.fullName,
           specialization: doctors.specialization,
         })
@@ -471,7 +476,7 @@ export function createDrizzleChangeRequestsRepository(db: Db): ChangeRequestsRep
         .select({ id: doctors.id, fullName: profiles.fullName, specialization: doctors.specialization })
         .from(doctors)
         .innerJoin(profiles, eq(profiles.id, doctors.profileId))
-        .where(and(eq(doctors.isActive, true), sql`lower(trim(${doctors.specialization})) = lower(trim(${specialization}))`))
+        .where(and(doctorAvailable, sql`lower(trim(${doctors.specialization})) = lower(trim(${specialization}))`))
         .orderBy(asc(profiles.fullName), asc(doctors.id));
     },
   };

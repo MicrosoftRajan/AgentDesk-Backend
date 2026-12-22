@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import type { Database } from "../../config/database";
-import { doctors, patientFavouriteDoctors, patients } from "../../models";
+import { doctorAvailable, doctors, patientFavouriteDoctors, patients } from "../../models";
 
 export interface FavouritesRepository {
   /* The patients row linked to this login (patients.profile_id = the token's user ID). */
@@ -30,7 +30,7 @@ export function createDrizzleFavouritesRepository(db: Db): FavouritesRepository 
         .select({ doctorId: patientFavouriteDoctors.doctorId })
         .from(patientFavouriteDoctors)
         .innerJoin(doctors, eq(doctors.id, patientFavouriteDoctors.doctorId))
-        .where(and(eq(patientFavouriteDoctors.patientId, patientId), eq(doctors.isActive, true)))
+        .where(and(eq(patientFavouriteDoctors.patientId, patientId), doctorAvailable))
         .orderBy(asc(patientFavouriteDoctors.createdAt), asc(patientFavouriteDoctors.id));
       return rows.map((r) => r.doctorId);
     },
@@ -39,7 +39,7 @@ export function createDrizzleFavouritesRepository(db: Db): FavouritesRepository 
       const [row] = await db
         .select({ id: doctors.id })
         .from(doctors)
-        .where(and(eq(doctors.id, doctorId), eq(doctors.isActive, true)))
+        .where(and(eq(doctors.id, doctorId), doctorAvailable))
         .limit(1);
       return row !== undefined;
     },

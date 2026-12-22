@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { integer, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { createdAt, updatedAt } from "./columns";
 
 export const users = pgTable(
@@ -12,6 +12,10 @@ export const users = pgTable(
     passwordHash: text("password_hash").notNull(),
 
     emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+    /* Plan 82 (sql/012). Set while an admin has disabled the account. */
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    /* Plan 82 (sql/012). Carried by every access token; raising it stops all earlier ones at once. */
+    tokenVersion: integer("token_version").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
