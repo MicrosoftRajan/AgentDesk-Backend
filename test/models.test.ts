@@ -36,6 +36,7 @@ const tables: PgTable[] = [
   models.changeRequestEvents,
   models.aiConversations,
   models.aiRequests,
+  models.securityEvents,
 ];
 
 function sqlText(chunk: SQL) {
@@ -74,7 +75,7 @@ function defaultOf(column: PgColumn): string | undefined {
 }
 
 describe("models", () => {
-  it("defines the ten ER tables, the three auth token tables, the 39e audit table, the 48a prescription tables and the 49a medical records table, the plan 54 favourites table, the plan 55 change request and event tables, the plan 70c AI conversation and request tables, and no others", () => {
+  it("defines the ten ER tables, the three auth token tables, the 39e audit table, the 48a prescription tables and the 49a medical records table, the plan 54 favourites table, the plan 55 change request and event tables, the plan 70c AI conversation and request tables, the plan 82 security events table, and no others", () => {
     assert.deepEqual(tables.map(getTableName).sort(), [
       "action_history",
       "ai_actions",
@@ -97,6 +98,7 @@ describe("models", () => {
       "prescriptions",
       "profiles",
       "refresh_tokens",
+      "security_events",
       "users",
     ]);
   });
@@ -181,6 +183,9 @@ describe("models", () => {
       "email",
       "password_hash",
       "email_verified_at",
+      // Plan 82 (sql/012).
+      "disabled_at",
+      "token_version",
       "created_at",
       "updated_at",
     ]);
@@ -196,7 +201,7 @@ describe("models", () => {
 
   it("nullable columns are exactly the ER's nullable columns", () => {
     const expected: Record<string, string[]> = {
-      users: ["email_verified_at"],
+      users: ["email_verified_at", "disabled_at"],
       profiles: ["phone", "avatar_url"],
       doctors: [],
       doctor_schedules: [],
@@ -239,6 +244,8 @@ describe("models", () => {
       // Plan 70c: the generated columns are null when there is no last_reply.
       ai_conversations: ["intent", "last_client_message_id", "last_reply", "last_reply_template", "last_reply_kind"],
       ai_requests: ["conversation_id", "profile_id", "provider", "model", "input_tokens", "output_tokens", "latency_ms", "completed_at"],
+      // Plan 82: an unknown email has no account; events outlive a removed account.
+      security_events: ["actor_id", "target_id"],
     };
     for (const table of tables) {
       const nullable = columns(table)
@@ -252,7 +259,7 @@ describe("models", () => {
     const uuid = "sql:gen_random_uuid()";
     const now = "sql:now()";
     const expected: Record<string, Record<string, string>> = {
-      users: { id: uuid, created_at: now, updated_at: now },
+      users: { id: uuid, token_version: "0", created_at: now, updated_at: now },
       profiles: { language_preference: '"en"', created_at: now, updated_at: now },
       doctors: { id: uuid, is_active: "true", created_at: now, updated_at: now },
       doctor_schedules: {
@@ -280,6 +287,7 @@ describe("models", () => {
       change_request_events: { id: uuid, created_at: now },
       ai_conversations: { id: uuid, step: '"idle"', state: "{}", version: "0", created_at: now, updated_at: now },
       ai_requests: { id: uuid, rounds: "0", tools: "[]", retries: "0", outcome: '"in_progress"', created_at: now },
+      security_events: { id: uuid, created_at: now },
     };
     for (const table of tables) {
       const actual: Record<string, string> = {};
@@ -395,6 +403,11 @@ describe("models", () => {
       ["ai_conversations_surface_check", `"ai_conversations"."surface" in ('staff', 'doctor', 'patient')`],
       ["ai_conversations_version_check", '"ai_conversations"."version" >= 0'],
       ["ai_requests_rounds_check", '"ai_requests"."rounds" between 0 and 8'],
+      // Plan 82 (sql/012): the events that are kept.
+      [
+        "security_events_event_check",
+        `"security_events"."event" in (${models.STORED_SECURITY_EVENTS.map((e) => `'${e}'`).join(", ")})`,
+      ],
     ]);
   });
 
@@ -522,6 +535,8 @@ describe("models", () => {
       [models.aiConversations, "profile_id", "profiles.id", "cascade"],
       [models.aiRequests, "conversation_id", "ai_conversations.id", "set null"],
       [models.aiRequests, "profile_id", "profiles.id", "set null"],
+      [models.securityEvents, "actor_id", "users.id", "set null"],
+      [models.securityEvents, "target_id", "users.id", "set null"],
     ];
     for (const [table, column, target, onDelete] of expected) {
       assert.deepEqual(fk(table, column), { target, onDelete }, `${getTableName(table)}.${column}`);

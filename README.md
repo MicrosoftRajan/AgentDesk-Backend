@@ -483,6 +483,7 @@ Fill in `.env`. **Never commit it.** Every variable is described in [`.env.examp
 | `HF_TOKEN`, `HF_MODEL`, `HF_BASE_URL`, `HF_CAPABILITIES` | Eval and `hf:verify` only. The server doesn't use them. Prefer exporting them in your shell. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Medical-record file storage (optional; set both or neither) |
 | `CORS_ALLOWED_ORIGINS` | **Required.** Browser origins for CORS and the live WebSocket, comma-separated, no path, never `*` |
+| `TRUST_PROXY_HOPS` | Optional, 0–5, default 0. The exact number of reverse proxies in front of the server. 0 ignores `X-Forwarded-For`; too high lets clients choose their own address |
 
 `PORT` defaults to 3000. Access tokens last 15 minutes and refresh tokens 30 days.
 
@@ -551,12 +552,12 @@ Base path `/api/v1`:
 | Notifications | `/notifications` | any signed in |
 | Prescriptions | `/prescriptions` | doctor, patient |
 | Medical records | `/medical-records` | patient, doctor |
-| Staff accounts | `/staff` | admin |
+| Staff accounts | `/staff`, `/staff/:id/disable`, `/staff/:id/enable` | admin |
 | AI | `/ai/...` (see [AI endpoints](#ai-endpoints)) | by surface |
 
 ## Database
 
-- Drizzle models in [`src/models/`](src/models) define the tables. Hand-written migrations are in [`sql/`](sql), `000` to `011`, applied in order. `011-ai-assistant.sql` adds the AI tables (`ai_conversations`, `ai_requests`, and the `ai_actions` card columns). Check `sql/check-011-prerequisites.sql` first.
+- Drizzle models in [`src/models/`](src/models) define the tables. Hand-written migrations are in [`sql/`](sql), `000` to `012`, applied in order. `012-account-security.sql` (plan 82) adds account disabling, token versions and `security_events`; the server refuses to start without it. `011-ai-assistant.sql` adds the AI tables (`ai_conversations`, `ai_requests`, and the `ai_actions` card columns). Check `sql/check-011-prerequisites.sql` first.
 - The database generates the IDs, and tables link through foreign keys. Table list: [`docs/02-er-diagram.md`](../docs/02-er-diagram.md).
 - The runtime role `agentdesk_app` can log in. It is not a superuser and does not bypass row-level security. TLS uses the pinned CA.
 - `dev-*.sql` files are for demo data only.

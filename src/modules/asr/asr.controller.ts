@@ -60,7 +60,7 @@ export function createAsrController(service: AsrService, log: (line: string) => 
       const query = (res.locals.input?.query ?? {}) as TranscribeQuery;
       // express.raw only fills req.body for the accepted audio types; anything else stays not a Buffer.
       const bytes = Buffer.isBuffer(req.body) ? req.body : undefined;
-      sendData(res, 200, await service.transcribe(req.get("content-type"), bytes, query.language ?? "auto", ticket.arrivedAt));
+      sendData(res, 200, await service.transcribe(req.get("content-type"), bytes, query.language ?? "auto", ticket.arrivedAt, ticket));
     },
     status: (_req, res) => {
       sendData(res, 200, service.status(caller(res)));

@@ -35,7 +35,9 @@ COPY package.json package-lock.json ./
 
 # opr 1: RUN npm ci --omit=dev install the production depes
 # opr 2: npm cache clean --force - it remove the downloaded cache package of npm 
-RUN npm ci --omit=dev && npm cache clean --force
+# Plan 81: the app never runs npm, and npm's own bundled packages carry known vulnerabilities.
+RUN npm ci --omit=dev && npm cache clean --force \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Plan 79: FFmpeg converts uploaded voice recordings to 16 kHz mono WAV before speech-to-text.
 # Runtime stage only; no recommended extras.

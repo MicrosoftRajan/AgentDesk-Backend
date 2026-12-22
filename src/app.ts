@@ -44,7 +44,7 @@ It defines that auth is optional, and if provided,
 it can contain the properties of AuthServiceDeps along with an 
 optional limits configuration. */
 export type AppDeps = {
-  auth?: AuthServiceDeps & { limits?: AuthRateLimits };
+  auth?: Omit<AuthServiceDeps, "live"> & { limits?: AuthRateLimits };
   doctors?: DoctorsServiceDeps;
   /* summary: plan 39e, the doctor "Ask AI" summary route. */
   patients?: PatientsServiceDeps & { summary?: PatientSummaryDeps };
@@ -73,6 +73,8 @@ export type AppDeps = {
   /* Plan 75: browser origins for CORS and the live WebSocket, from CORS_ALLOWED_ORIGINS. Without a
   list no browser origin is allowed; requests with no Origin (native apps) are unaffected. */
   allowedOrigins?: readonly string[];
+  /* Plan 81: trusted reverse proxies in front of the server (TRUST_PROXY_HOPS). 0 ignores X-Forwarded-For. */
+  trustProxyHops?: number;
   /* Plan 79: speech-to-text. The service is built once in index.ts, because the shutdown drain and
   the health monitor must use the same instance (and the same queue) as the routes. */
   asr?: { service: AsrService; log?: (line: string) => void };
@@ -81,6 +83,8 @@ export type AppDeps = {
 export function createApp(deps: AppDeps = {}): Express {
   // create an express instance
   const app = express();
+  // Plan 81: decides req.ip, which the rate limits count by. Off unless configured.
+  if (deps.trustProxyHops) app.set("trust proxy", deps.trustProxyHops);
 
 
   /* Helmet adds security-related HTTP headers 
@@ -116,12 +120,12 @@ export function createApp(deps: AppDeps = {}): Express {
   });
 
   // One token/role middleware for the whole app, shared by every module.
-  const guards = deps.auth ? createAuthMiddleware(deps.auth.settings.jwtSecret, deps.auth.clock) : undefined;
+  const guards = deps.auth ? createAuthMiddleware(deps.auth.settings.jwtSecret, deps.auth.clock, deps.auth.currentAccess) : undefined;
 
   if (deps.auth && guards) {
     app.use(
       "/api/v1/auth",
-      createAuthRouter({ service: createAuthService(deps.auth), requireAuth: guards.requireAuth, limits: deps.auth.limits }),
+      createAuthRouter({ service: createAuthService({ ...deps.auth, live: deps.live }), requireAuth: guards.requireAuth, limits: deps.auth.limits }),
     );
   }
 

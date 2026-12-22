@@ -73,6 +73,9 @@ export async function startFakeWhisperServer(options: FakeWhisperOptions = {}) {
     language: options.language ?? "english",
     /** The next N backend replies are this many bytes of valid JSON (over the 1 MB limit). */
     oversizedReplies: 0,
+    /** Plan 81: while true, a request from the test's own raw clients keeps the lock past its time, so a
+    test can release it once everything it needs is waiting, however slow the machine is. */
+    holdOthers: false,
     oversizedBytes: 2 * 1024 * 1024,
   };
   const lock = new FifoLock();
@@ -130,7 +133,7 @@ export async function startFakeWhisperServer(options: FakeWhisperOptions = {}) {
         lock.unlock();
         return;
       }
-      if (spent >= holdMs) break;
+      if (spent >= holdMs && !(client !== "backend" && config.holdOthers)) break;
       await sleep(config.abortCheckMs);
     }
 

@@ -26,6 +26,8 @@ export type StaffMember = {
   role: UserRole;
   /* true until the person sets a password from the invitation link. */
   invitePending: boolean;
+  /* Plan 82: an admin has disabled this account. */
+  disabled: boolean;
   emailVerified: boolean;
   /* doctors.id for doctor accounts, so the app can link to the doctor's page. */
   doctorId: string | null;

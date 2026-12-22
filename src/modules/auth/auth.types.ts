@@ -13,6 +13,9 @@ export type Account = {
   role: UserRole;
   languagePreference: string;
   avatarUrl: string | null;
+  /* Plan 82. Never sent to the app. */
+  tokenVersion: number;
+  disabled: boolean;
 };
 
 export type SafeUser = {

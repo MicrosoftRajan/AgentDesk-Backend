@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { uniqueViolation } from "../../common/db-errors";
 import type { Database } from "../../config/database";
+import type { AccountAccess } from "../../middleware/authenticate";
 import {
   emailVerificationTokens,
   passwordResetTokens,
@@ -38,10 +39,13 @@ export class DuplicateAccountError extends Error {
 export interface AuthRepository {
   findAccountByEmail(email: string): Promise<Account | undefined>;
   findAccountById(id: string): Promise<Account | undefined>;
+  /* Plan 82: what a token is checked against, read on every signed-in request (primary-key lookup). */
+  findAccess(id: string): Promise<AccountAccess | undefined>;
 
   createAccount(input: NewAccount): Promise<Account>;
 
-  createSession(input: { userId: string; tokenHash: string; expiresAt: Date }): Promise<void>;
+  /* false when the account was disabled or its tokens were stopped since it was read (plan 82). */
+  createSession(input: { userId: string; tokenVersion: number; tokenHash: string; expiresAt: Date }): Promise<boolean>;
 
   rotateRefreshToken(input: { tokenHash: string; newTokenHash: string; now: Date }): Promise<RotateResult>;
 
@@ -67,7 +71,11 @@ const accountColumns = {
   role: profiles.role,
   languagePreference: profiles.languagePreference,
   avatarUrl: profiles.avatarUrl,
+  tokenVersion: users.tokenVersion,
+  disabled: sql<boolean>`${users.disabledAt} is not null`,
 };
+
+const lockColumns = { tokenVersion: users.tokenVersion, disabledAt: users.disabledAt };
 
 export function createDrizzleAuthRepository(db: Db): AuthRepository {
   const findOne = async (where: ReturnType<typeof eq>) => {
@@ -84,6 +92,16 @@ export function createDrizzleAuthRepository(db: Db): AuthRepository {
     findAccountByEmail: (email) => findOne(sql`lower(${users.email}) = ${email}`),
 
     findAccountById: (id) => findOne(eq(users.id, id)),
+
+    async findAccess(id) {
+      const [row] = await db
+        .select({ role: profiles.role, tokenVersion: users.tokenVersion, disabled: accountColumns.disabled })
+        .from(users)
+        .innerJoin(profiles, eq(profiles.id, users.id))
+        .where(eq(users.id, id))
+        .limit(1);
+      return row;
+    },
 
     async createAccount(input) {
       let id: string;
@@ -112,14 +130,23 @@ export function createDrizzleAuthRepository(db: Db): AuthRepository {
       return account;
     },
 
-    async createSession(input) {
-      await db.insert(refreshTokens).values(input);
-    },
+    /* Plan 82. Everything that starts, renews or ends a session locks the account's users row first, so a
+    sign-in or refresh can't slip a new session past a reset, a role change or a disable. */
+    createSession: ({ tokenVersion, ...session }) =>
+      db.transaction(async (tx) => {
+        const [user] = await tx.select(lockColumns).from(users).where(eq(users.id, session.userId)).for("share");
+        if (!user || user.disabledAt || user.tokenVersion !== tokenVersion) return false;
+        await tx.insert(refreshTokens).values(session);
+        return true;
+      }),
 
     rotateRefreshToken: ({ tokenHash, newTokenHash, now }) =>
       db.transaction(async (tx): Promise<RotateResult> => {
+        const [owner] = await tx.select({ userId: refreshTokens.userId }).from(refreshTokens).where(eq(refreshTokens.tokenHash, tokenHash));
+        if (!owner) return { status: "invalid" };
+        const [user] = await tx.select(lockColumns).from(users).where(eq(users.id, owner.userId)).for("share");
         const [row] = await tx.select().from(refreshTokens).where(eq(refreshTokens.tokenHash, tokenHash)).for("update");
-        if (!row) return { status: "invalid" };
+        if (!row || !user || user.disabledAt) return { status: "invalid" };
 
         if (row.revokedAt) {
           await tx
@@ -164,17 +191,22 @@ export function createDrizzleAuthRepository(db: Db): AuthRepository {
 
     resetPassword: ({ tokenHash, passwordHash, now }) =>
       db.transaction(async (tx): Promise<ConsumeResult> => {
+        const [owner] = await tx.select({ userId: passwordResetTokens.userId }).from(passwordResetTokens).where(eq(passwordResetTokens.tokenHash, tokenHash));
+        if (!owner) return { status: "invalid" };
+        const [user] = await tx.select(lockColumns).from(users).where(eq(users.id, owner.userId)).for("update");
         const [row] = await tx
           .select()
           .from(passwordResetTokens)
           .where(eq(passwordResetTokens.tokenHash, tokenHash))
           .for("update");
-        if (!row || row.usedAt || row.expiresAt <= now) return { status: "invalid" };
+        if (!row || !user || user.disabledAt || row.usedAt || row.expiresAt <= now) return { status: "invalid" };
 
         await tx
           .update(users)
           .set({
             passwordHash,
+            // Plan 82: every access token made before this stops at once.
+            tokenVersion: sql`${users.tokenVersion} + 1`,
 
             emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, ${now.toISOString()}::timestamptz)`,
           })

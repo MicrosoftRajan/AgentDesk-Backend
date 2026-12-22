@@ -1,13 +1,17 @@
 import { errorCode } from "../../common/error-code";
 import { AppError } from "../../common/http";
+import { logSecurityEvent } from "../../common/security-log";
+import type { CurrentAccess } from "../../middleware/authenticate";
 import type { UserRole } from "../../models/enums";
 import type { EmailSender } from "../../services/email.service";
 import { signAccessToken } from "../../utils/jwt";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "../../utils/password";
 import { generateToken, hashToken } from "../../utils/token";
-import { buildAuthLink, passwordResetEmail, verificationEmail } from "./auth.emails";
+import type { LiveHub } from "../live/live.hub";
+import { INVITE_PENDING_HASH, INVITE_TOKEN_TTL_MS } from "../staff/staff.types";
+import { buildAuthLink, passwordResetEmail, staffInvitationEmail, verificationEmail } from "./auth.emails";
 import { DuplicateAccountError, type AuthRepository } from "./auth.repository";
-import { toSafeUser, type AuthTokens, type Clock, type SafeUser } from "./auth.types";
+import { toSafeUser, type Account, type AuthTokens, type Clock, type SafeUser } from "./auth.types";
 import type { ResetPasswordInput, SigninInput, SignupInput } from "./auth.validation";
 
 const RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
@@ -30,6 +34,11 @@ export type AuthServiceDeps = {
   settings: AuthServiceSettings;
   clock: Clock;
   defer: Defer;
+  /* Plans 81 and 82: reads the stored account for the token check in middleware/authenticate.ts. startServer
+  refuses to start without it; tests that don't cover it may leave it out. */
+  currentAccess?: CurrentAccess;
+  /* Plan 81: a password reset closes the person's open live sockets. */
+  live?: { hub: LiveHub };
 };
 
 export const deferWithSetImmediate: Defer = (task) => {
@@ -41,7 +50,7 @@ export const deferWithSetImmediate: Defer = (task) => {
 const invalidCredentials = () => new AppError(401, "INVALID_CREDENTIALS", "Email or password is incorrect");
 const invalidRefresh = () => new AppError(401, "INVALID_REFRESH_TOKEN", "Sign in again");
 
-export function createAuthService({ repo, email, settings, clock, defer }: AuthServiceDeps) {
+export function createAuthService({ repo, email, settings, clock, defer, live }: AuthServiceDeps) {
   const links = { frontendUrl: settings.frontendUrl, appScheme: settings.appScheme };
 
   function sendLater(build: () => ReturnType<typeof verificationEmail>) {
@@ -54,17 +63,21 @@ export function createAuthService({ repo, email, settings, clock, defer }: AuthS
     });
   }
 
-  async function issueAccessToken(userId: string, role: UserRole) {
-    return signAccessToken({ userId, role }, settings.jwtSecret, settings.accessTokenTtlSeconds, clock());
+  type SessionAccount = Pick<Account, "id" | "role" | "tokenVersion">;
+
+  async function issueAccessToken({ id, role, tokenVersion }: SessionAccount) {
+    return signAccessToken({ userId: id, role, version: tokenVersion }, settings.jwtSecret, settings.accessTokenTtlSeconds, clock());
   }
 
-  async function issueSession(userId: string, role: UserRole): Promise<AuthTokens> {
+  /* undefined when the account was disabled or its tokens were stopped a moment ago (plan 82). */
+  async function issueSession(account: SessionAccount): Promise<AuthTokens | undefined> {
     const now = clock();
     const refresh = generateToken();
     const expiresAt = new Date(now.getTime() + settings.refreshTokenTtlDays * DAY_MS);
-    await repo.createSession({ userId, tokenHash: refresh.hash, expiresAt });
+    const saved = await repo.createSession({ userId: account.id, tokenVersion: account.tokenVersion, tokenHash: refresh.hash, expiresAt });
+    if (!saved) return undefined;
     return {
-      accessToken: await issueAccessToken(userId, role),
+      accessToken: await issueAccessToken(account),
       accessTokenExpiresIn: settings.accessTokenTtlSeconds,
       refreshToken: refresh.token,
       refreshTokenExpiresAt: expiresAt.toISOString(),
@@ -98,7 +111,8 @@ export function createAuthService({ repo, email, settings, clock, defer }: AuthS
     async signup(input: SignupInput): Promise<{ user: SafeUser; tokens: AuthTokens }> {
       const { account, verificationToken } = await createAccount(input, input.role ?? "patient");
       sendLater(() => verificationEmail(account.email, buildAuthLink(links, "verify-email", verificationToken)));
-      const tokens = await issueSession(account.id, account.role);
+      const tokens = await issueSession(account);
+      if (!tokens) throw invalidCredentials();
       return { user: toSafeUser(account), tokens };
     },
 
@@ -106,8 +120,13 @@ export function createAuthService({ repo, email, settings, clock, defer }: AuthS
       const account = await repo.findAccountByEmail(input.email);
 
       const ok = await verifyPassword(input.password, account?.passwordHash ?? (await dummyPasswordHash()));
-      if (!account || !ok) throw invalidCredentials();
-      const tokens = await issueSession(account.id, account.role);
+      // Plan 82: a disabled account gets the same reply as a wrong password.
+      if (!account || !ok || account.disabled) {
+        logSecurityEvent({ event: "signin_failed", userId: account?.id });
+        throw invalidCredentials();
+      }
+      const tokens = await issueSession(account);
+      if (!tokens) throw invalidCredentials();
       return { user: toSafeUser(account), tokens };
     },
 
@@ -120,13 +139,14 @@ export function createAuthService({ repo, email, settings, clock, defer }: AuthS
       });
       if (result.status === "reused") {
         console.warn(`auth: refresh token reuse detected, family ${result.familyId} revoked`);
+        logSecurityEvent({ event: "refresh_token_reused" });
       }
       if (result.status !== "rotated") throw invalidRefresh();
 
       const account = await repo.findAccountById(result.userId);
-      if (!account) throw invalidRefresh();
+      if (!account || account.disabled) throw invalidRefresh();
       return {
-        accessToken: await issueAccessToken(account.id, account.role),
+        accessToken: await issueAccessToken(account),
         accessTokenExpiresIn: settings.accessTokenTtlSeconds,
         refreshToken: next.token,
         refreshTokenExpiresAt: result.expiresAt.toISOString(),
@@ -146,16 +166,19 @@ export function createAuthService({ repo, email, settings, clock, defer }: AuthS
     forgotPassword(emailAddress: string): void {
       defer(async () => {
         const account = await repo.findAccountByEmail(emailAddress);
-        if (!account) return;
+        if (!account || account.disabled) return;
+        // Plan 82: someone who hasn't accepted their invitation gets a new one, not a 15-minute reset link.
+        const invited = account.passwordHash === INVITE_PENDING_HASH;
         const reset = generateToken();
         const now = clock();
         await repo.replacePasswordResetToken({
           userId: account.id,
           tokenHash: reset.hash,
-          expiresAt: new Date(now.getTime() + RESET_TOKEN_TTL_MS),
+          expiresAt: new Date(now.getTime() + (invited ? INVITE_TOKEN_TTL_MS : RESET_TOKEN_TTL_MS)),
           now,
         });
-        sendLater(() => passwordResetEmail(account.email, buildAuthLink(links, "reset-password", reset.token)));
+        const link = buildAuthLink(links, "reset-password", reset.token, { invite: invited });
+        sendLater(() => (invited ? staffInvitationEmail : passwordResetEmail)(account.email, link));
       });
     },
 
@@ -165,6 +188,9 @@ export function createAuthService({ repo, email, settings, clock, defer }: AuthS
       if (result.status !== "ok") {
         throw new AppError(400, "INVALID_RESET_TOKEN", "This reset link is invalid or has expired");
       }
+      logSecurityEvent({ event: "password_reset", userId: result.userId });
+      // The reset is saved. disconnectUser never throws, so it can't fail the request.
+      live?.hub.disconnectUser(result.userId);
     },
 
     async verifyEmail(token: string): Promise<void> {

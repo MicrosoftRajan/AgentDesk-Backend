@@ -100,6 +100,8 @@ describe("staff API (plan 40)", () => {
       ["GET", `/${RECEP}`, undefined],
       ["POST", `/${RECEP}/resend-invite`, {}],
       ["PATCH", `/${RECEP}/role`, { role: "admin" }],
+      ["POST", `/${RECEP}/disable`, {}],
+      ["POST", `/${RECEP}/enable`, {}],
     ] as const;
     for (const [method, path, body] of routes) {
       assert.equal((await t.call(method, path, { body })).status, 401, `${method} ${path} no token`);
@@ -286,6 +288,7 @@ describe("staff SQL (Drizzle repository, no database)", () => {
         role: "doctor",
         doctor: { specialization: "Dermatology", qualification: "MBBS", experienceYears: 9, consultationFee: 700 },
         invite: { tokenHash: "h".repeat(64), expiresAt: NOW },
+        actorId: ADMIN_A,
       }),
       /missing after insert/,
     );
@@ -296,7 +299,7 @@ describe("staff SQL (Drizzle repository, no database)", () => {
     assert.ok(begin >= 0 && commit > begin, "one transaction");
     assert.deepEqual(
       inside.map((s) => s.match(/^insert into "(\w+)"/)?.[1]),
-      ["users", "profiles", "doctors", "password_reset_tokens"],
+      ["users", "profiles", "doctors", "password_reset_tokens", "security_events"],
     );
     const users = statements.find((s) => s.text.toLowerCase().startsWith('insert into "users"'))!;
     assert.ok(users.values.includes(INVITE_PENDING_HASH));
@@ -306,11 +309,12 @@ describe("staff SQL (Drizzle repository, no database)", () => {
 
   it("locks the admins before changing a role, and revokes refresh tokens in the same transaction", async () => {
     const { repo, statements } = capture((sql) => {
-      if (sql.includes('where "profiles"."role" = $1') && sql.includes("for update")) return [[ADMIN_A], [ADMIN_B]];
+      // The lock, and the plan 82 re-read of admins who aren't disabled.
+      if (sql.includes('where "profiles"."role" = $1')) return [[ADMIN_A], [ADMIN_B]];
       if (sql.includes('where "profiles"."id" = $1') && sql.includes("for update")) return [["admin"]];
       return [];
     });
-    await repo.changeRole({ id: ADMIN_B, role: "receptionist", now: NOW });
+    await repo.changeRole({ id: ADMIN_B, actorId: ADMIN_A, role: "receptionist", now: NOW });
     const texts = statements.map((s) => s.text.toLowerCase());
     const begin = texts.indexOf("begin");
     const lockAdmins = texts.findIndex((s) => s.includes('"profiles"."role" = $1') && s.includes("for update"));
@@ -323,11 +327,12 @@ describe("staff SQL (Drizzle repository, no database)", () => {
 
   it("does not demote the last admin", async () => {
     const { repo, statements } = capture((sql) => {
-      if (sql.includes('where "profiles"."role" = $1') && sql.includes("for update")) return [[ADMIN_A]];
+      // The lock, and the plan 82 re-read of admins who aren't disabled.
+      if (sql.includes('where "profiles"."role" = $1')) return [[ADMIN_A]];
       if (sql.includes('where "profiles"."id" = $1') && sql.includes("for update")) return [["admin"]];
       return [];
     });
-    assert.deepEqual(await repo.changeRole({ id: ADMIN_A, role: "receptionist", now: NOW }), { status: "last_admin" });
+    assert.deepEqual(await repo.changeRole({ id: ADMIN_A, actorId: ADMIN_B, role: "receptionist", now: NOW }), { status: "last_admin" });
     assert.ok(!statements.some((s) => s.text.toLowerCase().startsWith("update")), "nothing updated");
   });
 });

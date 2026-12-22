@@ -5,6 +5,8 @@
 import { createDatabase } from "./config/database";
 import { assertSchemaReady, SchemaOutdatedError } from "./config/schema-check";
 import { errorCode } from "./common/error-code";
+import { setSecurityEventStore } from "./common/security-log";
+import { securityEvents } from "./models";
 import { EnvValidationError, parseAuthEnv, parseEnv, type AuthEnv, type Env } from "./config/env";
 import { createDrizzleAuthRepository } from "./modules/auth/auth.repository";
 import { deferWithSetImmediate } from "./modules/auth/auth.service";
@@ -120,9 +122,14 @@ const asr = createAsrService({
   patientSurface: () => env.AI_PATIENT_ASSISTANT,
 });
 asr.start();
+const authRepo = createDrizzleAuthRepository(database.db);
+// Plan 82: the permanent copy of security events (sql/012).
+setSecurityEventStore((row) => database.db.insert(securityEvents).values(row));
 startServer(env, [{ name: "database pool", run: database.close }], {
   auth: {
-    repo: createDrizzleAuthRepository(database.db),
+    repo: authRepo,
+    // Plans 81 and 82: every token is checked against the stored account on every request.
+    currentAccess: authRepo.findAccess,
     email: emailSender,
     settings: {
       jwtSecret: authEnv.JWT_SECRET,
@@ -193,6 +200,8 @@ startServer(env, [{ name: "database pool", run: database.close }], {
   },
   // Plan 75: CORS_ALLOWED_ORIGINS is the one list for CORS and the live WebSocket.
   allowedOrigins: env.CORS_ALLOWED_ORIGINS,
+  // Plan 81: how many reverse proxies to trust for the client address (default 0).
+  trustProxyHops: env.TRUST_PROXY_HOPS,
   // Plan 40: staff accounts. Invitation emails use the same sender and link settings as auth.
   staff: {
     repo: createDrizzleStaffRepository(database.db),
@@ -200,6 +209,7 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     links: { frontendUrl: authEnv.FRONTEND_URL, appScheme: authEnv.APP_SCHEME },
     clock: () => new Date(),
     defer: deferWithSetImmediate,
+    timeZone: env.CLINIC_TIMEZONE,
   },
   asr: { service: asr },
 }, [{ name: "speech-to-text queue", run: asr.drain }]);

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect as tcpConnect, type AddressInfo } from "node:net";
+import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { WebSocket } from "ws";
 import { createLiveHub, type LiveHub, type LiveSocket } from "../src/modules/live/live.hub";
@@ -206,6 +208,76 @@ describe("live updates: connection checks", () => {
     const client = await signedIn(url, ADMIN, "admin");
     await running!.close();
     assert.equal(await client.closed, CLOSE.shuttingDown);
+  });
+});
+
+/* Plan 81 (F1, F2): anyone who can reach the port can send these, before any sign-in. The server runs in
+a child process, because the bug was an uncaught error that ended the whole process. */
+describe("live updates: bad network input never stops the server (plan 81)", () => {
+  let child: ChildProcess | undefined;
+  let stderr = "";
+  afterEach(() => {
+    child?.kill("SIGKILL");
+    child = undefined;
+  });
+
+  async function startChild(): Promise<number> {
+    stderr = "";
+    child = spawn(process.execPath, ["--import", "tsx", path.join(__dirname, "fixtures", "live-crash-server.ts")], {
+      env: { PATH: process.env.PATH },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr!.on("data", (d: Buffer) => (stderr += d.toString()));
+    const [line] = (await once(child.stdout!, "data")) as [Buffer];
+    return Number(/port (\d+)/.exec(line.toString())![1]);
+  }
+
+  const upgrade = (target: string) =>
+    `GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`;
+
+  /* Sends one raw request; resolves to everything the server answered ("" when it only hung up). */
+  function raw(port: number, target: string): Promise<string> {
+    return new Promise((resolve) => {
+      let reply = "";
+      const socket = tcpConnect(port, "127.0.0.1", () => socket.write(upgrade(target)));
+      socket.on("data", (d) => (reply += d.toString()));
+      socket.on("error", () => {});
+      socket.on("close", () => resolve(reply));
+    });
+  }
+
+  async function assertStillServing(port: number) {
+    await tick(200);
+    assert.equal(child!.exitCode, null, `the server process ended: ${stderr.split("\n").find((l) => /Error/.test(l)) ?? ""}`);
+    const client = connect(`ws://127.0.0.1:${port}${LIVE_PATH}`);
+    await client.opened;
+    client.ws.send(JSON.stringify({ type: "auth", token: await token(ADMIN, "admin") }));
+    assert.deepEqual(await client.next(), { type: "ready" });
+  }
+
+  it("answers 400 to an upgrade whose path can't be parsed, and keeps running", async () => {
+    const port = await startChild();
+    for (const target of ["//", "//[", "http://["]) {
+      assert.match(await raw(port, target), /^HTTP\/1\.1 400 /, target);
+    }
+    await assertStillServing(port);
+  });
+
+  it("survives clients that reset the connection while their upgrade is refused", async () => {
+    const port = await startChild();
+    await Promise.all(
+      Array.from({ length: 60 }, () => {
+        return new Promise<void>((resolve) => {
+          const socket = tcpConnect(port, "127.0.0.1", () => {
+            socket.write(upgrade("/not-live"));
+            setImmediate(() => socket.resetAndDestroy());
+          });
+          socket.on("error", () => {});
+          socket.on("close", () => resolve());
+        });
+      }),
+    );
+    await assertStillServing(port);
   });
 });
 

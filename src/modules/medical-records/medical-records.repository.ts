@@ -23,8 +23,12 @@ export interface MedicalRecordsRepository {
   markReady(id: string, patientId: string, history: (row: RecordRow) => RecordHistoryEntry): Promise<RecordRow | undefined>;
   /* ready → deleting and the delete_record history row, together. undefined if it wasn't ready. */
   markDeleting(id: string, patientId: string, history: (row: RecordRow) => RecordHistoryEntry): Promise<RecordRow | undefined>;
-  /* Removes the row (after its object is gone, or when the upload never finished). */
+  /* Removes the row (after its object is gone, or when the upload never finished). Plan 81: never a
+  'ready' row, so a late clean-up can't delete a saved record. */
   remove(id: string): Promise<void>;
+  /* Plan 81: takes a stale row for the sweeper by turning pending → deleting, so an upload that is
+  finishing at the same moment can't become ready any more. false if the row is ready or gone. */
+  claimForSweep(id: string): Promise<boolean>;
   listReady(patientId: string, limit: number, offset: number): Promise<{ rows: RecordRow[]; total: number }>;
   /* The doctor care rule (same as medical notes): a qualifying visit with this patient inside the window. */
   doctorCares(patientId: string, care: CareScope): Promise<boolean>;
@@ -125,7 +129,16 @@ export function createDrizzleMedicalRecordsRepository(db: Db): MedicalRecordsRep
     markDeleting: (id, patientId, history) => transition(id, patientId, "ready", "deleting", history),
 
     async remove(id) {
-      await db.delete(medicalRecords).where(eq(medicalRecords.id, id));
+      await db.delete(medicalRecords).where(and(eq(medicalRecords.id, id), inArray(medicalRecords.status, ["pending", "deleting"])));
+    },
+
+    async claimForSweep(id) {
+      const rows = await db
+        .update(medicalRecords)
+        .set({ status: "deleting" })
+        .where(and(eq(medicalRecords.id, id), inArray(medicalRecords.status, ["pending", "deleting"])))
+        .returning({ id: medicalRecords.id });
+      return rows.length > 0;
     },
 
     async listReady(patientId, limit, offset) {

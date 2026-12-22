@@ -2,7 +2,7 @@
 
 Safety: it runs only against a LOCAL server (localhost / 127.0.0.1 / ::1) and only on a database whose
 name starts with "agentdesk_test". It can never reach Supabase. It creates a fresh database per run,
-replays sql/000 … sql/011 as the superuser (then 010 and 011 a second time, which must change nothing),
+replays sql/000 … sql/012 as the superuser (then 010 to 012 a second time, which must change nothing),
 seeds fixed rows, and hands out a pool that connects as agentdesk_app, so the real grants and RLS
 apply. The database is dropped at the end.
 
@@ -122,7 +122,7 @@ export type TestDatabase = {
   /* Connects as agentdesk_app: the real grants and RLS. */
   appPool: Pool;
   db: ReturnType<typeof drizzle<typeof schema>>;
-  /* Catalog counts before and after the second run of 010 and 011 (must be equal). */
+  /* Catalog counts before and after the second run of 010 to 012 (must be equal). */
   idempotency: { first: Record<string, string>; second: Record<string, string> };
   serverVersion: string;
   drop: () => Promise<void>;
@@ -161,8 +161,8 @@ export async function createTestDatabase(url: URL): Promise<TestDatabase> {
   const files = migrationFiles();
   for (const file of files) await admin(readSql(file));
   const first = (await admin(CATALOG_SNAPSHOT)).rows[0];
-  /* The last two migrations again (010, 011): both must be no-ops the second time. */
-  for (const file of files.slice(-2)) await admin(readSql(file));
+  /* The last three migrations again (010, 011, 012): all must be no-ops the second time. */
+  for (const file of files.slice(-3)) await admin(readSql(file));
   const second = (await admin(CATALOG_SNAPSHOT)).rows[0];
   await admin(`alter role agentdesk_app password '${APP_PASSWORD}'`);
   await admin(SEED);

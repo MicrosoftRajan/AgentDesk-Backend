@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, gte, lte, ne, notInArray, sql, type SQL } from "drizzle-orm";
 import type { Database } from "../../config/database";
-import { appointmentChangeRequests, appointments, doctors, doctorSchedules, doctorUnavailability, profiles } from "../../models";
+import { appointmentChangeRequests, appointments, doctorAvailable, doctors, doctorSchedules, doctorUnavailability, profiles } from "../../models";
 import type { DoctorView } from "./doctors.types";
 import type { DoctorSort } from "./doctors.validation";
 
@@ -132,7 +132,7 @@ const doctorColumns = {
   qualification: doctors.qualification,
   experienceYears: doctors.experienceYears,
   consultationFee: doctors.consultationFee,
-  isActive: doctors.isActive,
+  isActive: doctorAvailable,
   avatarUrl: profiles.avatarUrl,
 };
 
@@ -171,7 +171,7 @@ export function createDrizzleDoctorsRepository(db: Db): DoctorsRepository {
     },
 
     async listDoctors(filter) {
-      const conditions: SQL[] = [eq(doctors.isActive, true)];
+      const conditions: SQL[] = [doctorAvailable];
       if (filter.specialization) {
         conditions.push(sql`lower(${doctors.specialization}) = lower(${filter.specialization})`);
       }

@@ -6,6 +6,7 @@
      not cancelled/rescheduled); reads and changes medicalNotes only.
    A record the caller may not see is reported as 404, the same as a missing one. */
 import { AppError } from "../../common/http";
+import { logSecurityEvent } from "../../common/security-log";
 import { pageInfo } from "../../common/schemas";
 import type { UserRole } from "../../models/enums";
 import { addYears, clinicNow } from "../../utils/clinic-time";
@@ -132,6 +133,7 @@ export function createPatientsService({ repo, clock, timeZone }: PatientsService
       if (caller.role === "doctor") {
         if (touchesDemographics || !touchesNotes) throw forbidden();
         record = await repo.updateNotesForDoctor(id, careScope(caller), medicalNotes);
+        if (record) logSecurityEvent({ event: "medical_notes_updated", userId: caller.userId, role: caller.role });
       } else if (FRONT_DESK.includes(caller.role)) {
         if (touchesNotes) throw forbidden();
         record = await repo.updateById(id, pickDemographics(demographics));
