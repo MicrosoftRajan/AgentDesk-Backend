@@ -1,6 +1,7 @@
 import { Router, type RequestHandler } from "express";
 import { rateLimit, type Options } from "express-rate-limit";
 import { errorBody, sendData } from "../../common/http";
+import { logSecurityEvent } from "../../common/security-log";
 import { validateBody } from "../../middleware/validate";
 import { hashToken } from "../../utils/token";
 import { createAuthController, FORGOT_PASSWORD_MESSAGE } from "./auth.controller";
@@ -39,6 +40,7 @@ export const DEFAULT_AUTH_RATE_LIMITS: AuthRateLimits = {
 };
 
 const tooMany: Options["handler"] = (_req, res) => {
+  logSecurityEvent({ event: "auth_rate_limited" });
   res.status(429).json(errorBody("RATE_LIMITED", "Too many attempts. Try again later."));
 };
 
@@ -84,7 +86,10 @@ export function createAuthRouter(deps: {
     limiter(limits.forgotPerIp),
 
     emailLimiter(limits.forgotPerEmail, {
-      handler: (_req, res) => sendData(res, 202, { message: FORGOT_PASSWORD_MESSAGE }),
+      handler: (_req, res) => {
+        logSecurityEvent({ event: "auth_rate_limited" });
+        sendData(res, 202, { message: FORGOT_PASSWORD_MESSAGE });
+      },
     }),
     validateBody(forgotPasswordSchema),
     c.forgotPassword,

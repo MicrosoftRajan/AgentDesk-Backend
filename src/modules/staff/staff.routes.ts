@@ -17,6 +17,9 @@ export function createStaffRouter(deps: { service: StaffService; protection: Pro
   router.get("/:id", ...protect(ADMIN, { params: idParams }), c.get);
   router.post("/:id/resend-invite", ...protect(ADMIN, { params: idParams, body: emptyBody }), c.resendInvite);
   router.patch("/:id/role", ...protect(ADMIN, { params: idParams, body: changeRoleBody }), c.changeRole);
+  // Plan 82
+  router.post("/:id/disable", ...protect(ADMIN, { params: idParams, body: emptyBody }), c.disable);
+  router.post("/:id/enable", ...protect(ADMIN, { params: idParams, body: emptyBody }), c.enable);
 
   return router;
 }

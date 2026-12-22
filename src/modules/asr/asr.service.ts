@@ -26,6 +26,9 @@ export type AsrTicket = {
   deadlineAt: number;
   /** Frees the request's place. Call once the response has ended; extra calls do nothing. */
   release(): void;
+  /** Plan 81: ties the caller's own place to this job as well, so hanging up doesn't free it while the
+  recording is still waiting or being transcribed. */
+  track(job: Promise<unknown>): void;
 };
 
 export type TranscribeResult = {
@@ -68,6 +71,8 @@ export function createAsrService(deps: AsrServiceDeps) {
   /* Requests admitted and not yet answered: uploading, waiting or running. Capped at the queue's
   capacity, so no more audio bodies are held in memory than the queue could ever use. */
   let inFlight = 0;
+  /* Plan 81: people with a recording in progress. One each, so one person can't fill every place. */
+  const active = new Set<string>();
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
 
   function assertSurface(caller: AsrCaller) {
@@ -103,10 +108,12 @@ export function createAsrService(deps: AsrServiceDeps) {
       assertSurface(caller);
       if (queue.isClosed()) throw asrErrors.shutdown();
       takeSlot(caller.userId);
-      if (inFlight >= queue.capacity) throw asrErrors.busy();
+      if (active.has(caller.userId) || inFlight >= queue.capacity) throw asrErrors.busy();
       inFlight++;
+      active.add(caller.userId);
       const arrivedAt = now();
       let released = false;
+      let running: Promise<unknown> = Promise.resolve();
       return {
         arrivedAt,
         deadlineAt: arrivedAt + deps.timeoutMs,
@@ -114,11 +121,15 @@ export function createAsrService(deps: AsrServiceDeps) {
           if (released) return;
           released = true;
           inFlight--;
+          void running.then(() => active.delete(caller.userId));
+        },
+        track(job) {
+          running = job.catch(() => undefined);
         },
       };
     },
 
-    async transcribe(contentType: string | undefined, bytes: Uint8Array | undefined, language: AsrLanguage, arrivedAt: number = now()): Promise<TranscribeResult> {
+    async transcribe(contentType: string | undefined, bytes: Uint8Array | undefined, language: AsrLanguage, arrivedAt: number = now(), ticket?: AsrTicket): Promise<TranscribeResult> {
       /* Type first: express.raw leaves the body unread (undefined) for a type it doesn't accept,
       so "no bytes" only means "empty" once the type is known to be audio. */
       if (kindForContentType(contentType) === null) throw audioHttpError("unsupported_type", deps.maxSeconds);
@@ -127,22 +138,29 @@ export function createAsrService(deps: AsrServiceDeps) {
       if (!provider) throw asrErrors.unavailable("not_configured");
 
       try {
-        return await queue.run(async (signal) => {
-          const audio = await prepareAudio(bytes, contentType, { ffmpegPath: deps.ffmpegPath, maxSeconds: deps.maxSeconds, tmpRoot: deps.tmpRoot, signal });
-          // Past the deadline or shutting down: never send a new request to whisper-server.
-          if (signal.aborted) throw new AudioError("aborted");
-          const result = await provider.transcribe({ wav: audio.wav, language });
-          const final = finalizeTranscript(result.text);
-          return {
-            transcript: final.text,
-            language: result.language,
-            durationMs: audio.durationMs,
-            flags: { possibleRepetition: final.possibleRepetition },
-            reviewRequired: true as const,
-          };
-        }, arrivedAt);
+        /* The queue answers a caller at its deadline while the job itself may still be running, so the
+        person's place follows the job when it has started, and the queue's answer when it never did. */
+        let work: Promise<TranscribeResult> | undefined;
+        const answered = queue.run((signal) => (work = transcribeOne(signal)), arrivedAt);
+        ticket?.track(answered.catch(() => undefined).then(() => work));
+        return await answered;
       } catch (error) {
         throw toAsrHttpError(error, deps.maxSeconds);
+      }
+
+      async function transcribeOne(signal: AbortSignal): Promise<TranscribeResult> {
+        const audio = await prepareAudio(bytes!, contentType, { ffmpegPath: deps.ffmpegPath, maxSeconds: deps.maxSeconds, tmpRoot: deps.tmpRoot, signal });
+        // Past the deadline or shutting down: never send a new request to whisper-server.
+        if (signal.aborted) throw new AudioError("aborted");
+        const result = await provider!.transcribe({ wav: audio.wav, language });
+        const final = finalizeTranscript(result.text);
+        return {
+          transcript: final.text,
+          language: result.language,
+          durationMs: audio.durationMs,
+          flags: { possibleRepetition: final.possibleRepetition },
+          reviewRequired: true as const,
+        };
       }
     },
 

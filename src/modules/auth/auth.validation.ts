@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { fullName, phone } from "../../common/schemas";
+import { isCommonPassword } from "../../utils/common-passwords";
 
 export const PASSWORD_MIN = 8;
 export const PASSWORD_MAX = 128;
@@ -10,7 +11,8 @@ const password = z
   .string()
   .min(PASSWORD_MIN)
   .max(PASSWORD_MAX)
-  .refine((value) => value.trim().length > 0, { message: "Password cannot be only spaces" });
+  .refine((value) => value.trim().length > 0, { message: "Password cannot be only spaces" })
+  .refine((value) => !isCommonPassword(value), { message: "This password is too common" });
 
 const opaqueToken = z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/);
 

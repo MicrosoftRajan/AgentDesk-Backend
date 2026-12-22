@@ -248,7 +248,7 @@ describe("auth API", () => {
       assert.equal(claims.iss, JWT_ISSUER);
       assert.equal(claims.aud, JWT_AUDIENCE);
       assert.equal(claims.exp! - claims.iat!, 900);
-      assert.deepEqual(Object.keys(claims).sort(), ["aud", "exp", "iat", "iss", "role", "sub"]);
+      assert.deepEqual(Object.keys(claims).sort(), ["aud", "exp", "iat", "iss", "role", "sub", "ver"]);
     });
 
     it("gives the same 401 for a wrong password and an unknown email", async () => {

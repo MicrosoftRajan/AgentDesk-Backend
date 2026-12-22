@@ -9,7 +9,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 
 // We identify the user and it's role
-export type AccessClaims = { userId: string; role: UserRole };
+/* version (plan 82) is users.token_version when the token was made. Missing means 0. */
+export type AccessClaims = { userId: string; role: UserRole; version?: number };
 
 
 export async function signAccessToken(
@@ -19,7 +20,7 @@ export async function signAccessToken(
   now: Date,
 ): Promise<string> {
   const iat = Math.floor(now.getTime() / 1000); // iat -> issued At (when token is created)
-  return new SignJWT({ role: claims.role }) // we add role
+  return new SignJWT({ role: claims.role, ver: claims.version ?? 0 }) // we add role and token version
     .setProtectedHeader({ alg: "HS256", typ: "JWT" }) // hs256 is algorithm
     .setSubject(claims.userId) // user id
     .setIssuer(JWT_ISSUER) // who created it
@@ -60,7 +61,10 @@ export async function verifyAccessToken(token: string, secret: Uint8Array, now: 
       throw new InvalidAccessToken();
     }
     if (typeof payload.exp !== "number") throw new InvalidAccessToken();
-    return { userId: payload.sub, role: role as UserRole, exp: payload.exp };
+    // Tokens made before plan 82 have no version; they count as version 0.
+    const version = payload.ver ?? 0;
+    if (!Number.isSafeInteger(version) || (version as number) < 0) throw new InvalidAccessToken();
+    return { userId: payload.sub, role: role as UserRole, version: version as number, exp: payload.exp };
   } catch {
     throw new InvalidAccessToken();
   }

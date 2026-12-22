@@ -567,14 +567,14 @@ describe("change_request.changed live routing", () => {
 });
 
 describe("startup schema check", () => {
-  const ready = { requestsTable: true, eventsTable: true, reassignValue: true, openIndex: true, holdIndex: true };
-  it("passes when migration 010 is present", () => assert.deepEqual(missingFromSchema(ready), []));
+  const ready = { requestsTable: true, eventsTable: true, reassignValue: true, openIndex: true, holdIndex: true, accountColumns: true, securityEventsTable: true };
+  it("passes when migrations 010 and 012 are present", () => assert.deepEqual(missingFromSchema(ready), []));
   it("names everything that is missing", () => {
     assert.deepEqual(missingFromSchema({ ...ready, requestsTable: false, holdIndex: false }), [
       "table appointment_change_requests",
       "index change_request_slot_hold",
     ]);
-    assert.equal(missingFromSchema({ requestsTable: false, eventsTable: false, reassignValue: false, openIndex: false, holdIndex: false }).length, 5);
+    assert.equal(missingFromSchema({ requestsTable: false, eventsTable: false, reassignValue: false, openIndex: false, holdIndex: false, accountColumns: false, securityEventsTable: false }).length, 7);
   });
 });
 

@@ -611,6 +611,49 @@ describe("ASR API: the deadline starts on arrival, upload included", () => {
   });
 });
 
+describe("ASR API: one recording at a time per person (plan 81)", () => {
+  it("a second recording from the same person is refused while the first runs; another person still gets in", async () => {
+    const app = await startApp();
+    let release!: () => void;
+    app.provider.hold = new Promise((r) => (release = r));
+    try {
+      const first = app.transcribe({ token: app.tokens.admin, bytes: wav(), type: "audio/wav" });
+      await waitFor(() => app.provider.calls.length === 1);
+      const again = await app.partialUpload(app.tokens.admin);
+      assert.equal(again.status, 503);
+      assert.equal(again.body.error.code, "ASR_BUSY");
+      const other = app.transcribe({ token: app.tokens.reception, bytes: wav(), type: "audio/wav" });
+      release();
+      assert.deepEqual([(await first).status, (await other).status], [200, 200]);
+      assert.equal((await app.transcribe({ token: app.tokens.admin, bytes: wav(), type: "audio/wav" })).status, 200, "free again afterwards");
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it("hanging up doesn't free the person's place while their recording is still being transcribed", async () => {
+    const app = await startApp();
+    let release!: () => void;
+    app.provider.hold = new Promise((r) => (release = r));
+    try {
+      const upload = app.rawUpload(app.tokens.admin, { contentLength: wav().length, chunks: [{ bytes: wav() }] });
+      await waitFor(() => app.provider.calls.length === 1);
+      upload.abort();
+      await sleep(50);
+      const again = await app.partialUpload(app.tokens.admin);
+      assert.equal(again.status, 503);
+      assert.equal(again.body.error.code, "ASR_BUSY");
+      release();
+      await sleep(50);
+      assert.equal((await app.transcribe({ token: app.tokens.admin, bytes: wav(), type: "audio/wav" })).status, 200);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+});
+
 describe("ASR API: upload memory", () => {
   it("at most 3 requests in progress: a 4th is refused ASR_BUSY before its body is read", async () => {
     const app = await startApp();

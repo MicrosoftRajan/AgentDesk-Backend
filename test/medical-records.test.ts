@@ -314,6 +314,87 @@ describe("medical records API (49b)", () => {
     });
   });
 
+  /* Plan 81 (F3, F9): a second request, the sweeper or an unclear storage answer must never destroy a
+  record that is already saved. */
+  describe("concurrent and unclear uploads (plan 81)", () => {
+    it("two uploads of one record at once: one wins, and the loser never deletes the saved record", async () => {
+      const created = await t.call("POST", "/", { token: tok.patientA, json: details() });
+      const id = created.json.data.record.id as string;
+      // Hold both requests at the storage step, so both have already seen the record as pending.
+      const put = t.storage.put.bind(t.storage);
+      let arrived = 0;
+      let open!: () => void;
+      const both = new Promise<void>((r) => (open = r));
+      let firstReady: Promise<unknown> = Promise.resolve();
+      const markReady = t.repo.markReady.bind(t.repo);
+      t.repo.markReady = (...args) => {
+        const done = markReady(...args);
+        firstReady = done;
+        return done;
+      };
+      t.storage.put = async (...args) => {
+        if (++arrived === 2) open();
+        await both;
+        try {
+          await put(...args);
+        } catch (error) {
+          await new Promise((r) => setTimeout(r, 30)); // the loser hears "already exists" after the winner finished
+          await firstReady;
+          throw error;
+        }
+      };
+      const send = () => t.call("POST", `/${id}/file`, { token: tok.patientA, bytes: PDF });
+      const results = await Promise.all([send(), send()]);
+      assert.equal(t.repo.rows.get(id)?.status, "ready", "the saved record is still there");
+      assert.equal(t.storage.objects.size, 1);
+      assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+      assert.equal(t.repo.history.length, 1);
+    });
+
+    it("an upload that saved but reported a database error keeps its record", async () => {
+      const markReady = t.repo.markReady.bind(t.repo);
+      t.repo.markReady = async (...args) => {
+        await markReady(...args);
+        throw Object.assign(new Error("connection lost after commit"), { code: "08006" });
+      };
+      const { id, up } = await uploadA();
+      assert.equal(up.status, 500);
+      assert.equal(t.repo.rows.get(id)?.status, "ready");
+      assert.equal(t.storage.objects.size, 1);
+    });
+
+    it("the sweeper leaves a record that became ready after it was listed as stale", async () => {
+      const created = await t.call("POST", "/", { token: tok.patientA, json: details() });
+      const id = created.json.data.record.id as string;
+      const later = new Date(NOW.getTime() + STALE_AFTER_MS + 1);
+      const stale = t.repo.stale.bind(t.repo);
+      t.repo.stale = async (...args) => {
+        const rows = await stale(...args);
+        assert.equal((await t.call("POST", `/${id}/file`, { token: tok.patientA, bytes: PDF })).status, 200);
+        return rows;
+      };
+      const sweeper = createMedicalRecordsService({ repo: t.repo, storage: t.storage, clock: () => later, timeZone: TZ });
+      assert.equal(await sweeper.sweep(), 0);
+      assert.equal(t.repo.rows.get(id)?.status, "ready");
+      assert.equal(t.storage.objects.size, 1);
+    });
+
+    it("a store that timed out may have worked: the hidden row stays so the sweeper removes both", async () => {
+      const put = t.storage.put.bind(t.storage);
+      t.storage.put = async (...args) => {
+        await put(...args);
+        throw new StorageError(504);
+      };
+      const { id, up } = await uploadA();
+      assert.equal(up.status, 502);
+      assert.equal(t.repo.rows.get(id)?.status, "pending");
+      const later = new Date(NOW.getTime() + STALE_AFTER_MS + 1);
+      assert.equal(await createMedicalRecordsService({ repo: t.repo, storage: t.storage, clock: () => later, timeZone: TZ }).sweep(), 1);
+      assert.equal(t.repo.rows.size, 0);
+      assert.equal(t.storage.objects.size, 0);
+    });
+  });
+
   describe("reading", () => {
     it("each patient sees only their own ready records", async () => {
       await uploadA();
@@ -439,6 +520,31 @@ describe("Supabase storage client (49b)", () => {
     await fake([new Response('{"error":"not_found","message":"Object not found"}', { status: 400 })]).storage.remove("k");
     await assert.rejects(fake([new Response('{"error":"InvalidKey"}', { status: 400 })]).storage.remove("k"), StorageError);
     await assert.rejects(fake([new Response("", { status: 500 })]).storage.remove("k"), StorageError);
+  });
+});
+
+describe("Supabase storage client: conflicts and timeouts (plan 81)", () => {
+  const make = (doFetch: typeof fetch, timeouts?: { transferMs: number; requestMs: number }) =>
+    createSupabaseStorage({ url: "https://project.supabase.co", serviceRoleKey: "service-key-value", fetch: doFetch, timeouts });
+
+  it("reports an existing object as 409, also when Supabase answers 400 with a Duplicate body", async () => {
+    for (const [status, body] of [[409, "{}"], [400, '{"statusCode":"409","error":"Duplicate","message":"The resource already exists"}']] as const) {
+      const storage = make(async () => new Response(body, { status }));
+      await assert.rejects(storage.put("r/x", PDF, "application/pdf"), (e) => e instanceof StorageError && e.status === 409);
+    }
+    const other = make(async () => new Response('{"message":"Invalid key"}', { status: 400 }));
+    await assert.rejects(other.put("r/x", PDF, "application/pdf"), (e) => e instanceof StorageError && e.status === 400);
+  });
+
+  it("gives up on a storage call that never answers", async () => {
+    const never: typeof fetch = (_url, init) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+    const storage = make(never, { transferMs: 30, requestMs: 30 });
+    const outcome = (p: Promise<unknown>) =>
+      Promise.race([p.then(() => "ok", (e: unknown) => (e instanceof StorageError ? e.status : "other")), new Promise((r) => setTimeout(() => r("still waiting"), 500))]);
+    assert.equal(await outcome(storage.put("r/x", PDF, "application/pdf")), 504);
+    assert.equal(await outcome(storage.remove("r/x")), 504);
+    assert.equal(await outcome(storage.signedUrl("r/x", 60)), 504);
   });
 });
 

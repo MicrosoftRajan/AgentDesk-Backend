@@ -40,6 +40,8 @@ export type ErrorCode =
   | "LAST_ADMIN"
   | "ROLE_CHANGE_NOT_ALLOWED"
   | "INVITE_NOT_PENDING"
+  | "SELF_DISABLE"
+  | "ACCOUNT_DISABLED"
   /* Plan 55b: change requests. */
   | "CHANGE_REQUEST_EXISTS"
   | "CHANGE_REQUEST_NOT_FOUND"

@@ -20,44 +20,65 @@ export class StorageError extends Error {
   }
 }
 
+/* Plan 81: a storage call that never answers must not hold the request open. A timeout is a 504, which
+means "unknown": the file may still have been stored. */
+export const STORAGE_TIMEOUTS = { transferMs: 30_000, requestMs: 10_000 };
+export const STORAGE_TIMED_OUT = 504;
+
 /* Each path segment encoded on its own, so the key's "/" stays a folder separator. */
 const encodeKey = (key: string) => key.split("/").map(encodeURIComponent).join("/");
 
-export function createSupabaseStorage(settings: { url: string; serviceRoleKey: string; fetch?: typeof fetch }): RecordStorage {
+export function createSupabaseStorage(settings: { url: string; serviceRoleKey: string; fetch?: typeof fetch; timeouts?: typeof STORAGE_TIMEOUTS }): RecordStorage {
   const base = `${settings.url.replace(/\/+$/, "")}/storage/v1`;
-  const doFetch = settings.fetch ?? fetch;
+  const timeouts = settings.timeouts ?? STORAGE_TIMEOUTS;
+  /* Runs one call, including reading its reply, under one time limit. */
+  async function withTimeout<T>(ms: number, call: (send: typeof fetch) => Promise<T>): Promise<T> {
+    const signal = AbortSignal.timeout(ms);
+    try {
+      return await call((url, init) => (settings.fetch ?? fetch)(url, { ...init, signal }));
+    } catch (error) {
+      if (signal.aborted) throw new StorageError(STORAGE_TIMED_OUT);
+      throw error;
+    }
+  }
   const auth = { Authorization: `Bearer ${settings.serviceRoleKey}`, apikey: settings.serviceRoleKey };
   const object = (key: string) => `${base}/object/${MEDICAL_RECORDS_BUCKET}/${encodeKey(key)}`;
 
   return {
-    async put(key, bytes, contentType) {
-      const r = await doFetch(object(key), {
-        method: "POST",
-        headers: { ...auth, "Content-Type": contentType, "x-upsert": "false", "Cache-Control": "no-store" },
-        body: new Uint8Array(bytes),
-      });
-      if (!r.ok) throw new StorageError(r.status);
-    },
+    put: (key, bytes, contentType) =>
+      withTimeout(timeouts.transferMs, async (send) => {
+        const r = await send(object(key), {
+          method: "POST",
+          headers: { ...auth, "Content-Type": contentType, "x-upsert": "false", "Cache-Control": "no-store" },
+          body: new Uint8Array(bytes),
+        });
+        if (r.ok) return;
+        // Supabase can answer an existing object with 400 + "Duplicate"; the caller needs to know it's a conflict.
+        if (r.status === 400 && /duplicate|already exists/i.test(await r.text())) throw new StorageError(409);
+        throw new StorageError(r.status);
+      }),
 
-    async remove(key) {
-      const r = await doFetch(object(key), { method: "DELETE", headers: auth });
-      if (r.ok || r.status === 404) return;
-      // Supabase can answer a missing object with 400 + "not found"; any other 400 is a real failure.
-      if (r.status === 400 && /not.?found/i.test(await r.text())) return;
-      throw new StorageError(r.status);
-    },
+    remove: (key) =>
+      withTimeout(timeouts.requestMs, async (send) => {
+        const r = await send(object(key), { method: "DELETE", headers: auth });
+        if (r.ok || r.status === 404) return;
+        // Supabase can answer a missing object with 400 + "not found"; any other 400 is a real failure.
+        if (r.status === 400 && /not.?found/i.test(await r.text())) return;
+        throw new StorageError(r.status);
+      }),
 
-    async signedUrl(key, seconds) {
-      const r = await doFetch(`${base}/object/sign/${MEDICAL_RECORDS_BUCKET}/${encodeKey(key)}`, {
-        method: "POST",
-        headers: { ...auth, "Content-Type": "application/json" },
-        body: JSON.stringify({ expiresIn: seconds }),
-      });
-      if (!r.ok) throw new StorageError(r.status);
-      const { signedURL } = (await r.json()) as { signedURL?: string };
-      if (!signedURL || !signedURL.startsWith("/")) throw new StorageError(502);
-      return `${base}${signedURL}`;
-    },
+    signedUrl: (key, seconds) =>
+      withTimeout(timeouts.requestMs, async (send) => {
+        const r = await send(`${base}/object/sign/${MEDICAL_RECORDS_BUCKET}/${encodeKey(key)}`, {
+          method: "POST",
+          headers: { ...auth, "Content-Type": "application/json" },
+          body: JSON.stringify({ expiresIn: seconds }),
+        });
+        if (!r.ok) throw new StorageError(r.status);
+        const { signedURL } = (await r.json()) as { signedURL?: string };
+        if (!signedURL || !signedURL.startsWith("/")) throw new StorageError(502);
+        return `${base}${signedURL}`;
+      }),
   };
 }
 

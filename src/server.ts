@@ -39,12 +39,16 @@ export function startServer(env: Env, cleanup: readonly CleanupTask[] = [], deps
   /* The live WebSocket shares this server. It needs the auth settings to verify tokens. */
   if (deps.live) {
     if (!deps.auth) throw new Error("Live updates need auth settings to verify tokens");
+    // Plans 81 and 82: without it, a disabled account or an old role would keep working until the token expires.
+    if (!deps.auth.currentAccess) throw new Error("Signed-in access needs currentAccess to check the stored account");
     liveServer = attachLiveServer(server, {
       hub: deps.live.hub,
       jwtSecret: deps.auth.settings.jwtSecret,
       clock: deps.auth.clock,
       // Plan 64: the same list CORS uses in app.ts.
       allowedOrigins: deps.allowedOrigins,
+      currentAccess: deps.auth.currentAccess,
+      trustProxyHops: deps.trustProxyHops,
     });
   }
 
