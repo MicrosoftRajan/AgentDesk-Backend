@@ -1,7 +1,7 @@
 /* Plan 70d: the deterministic message normalizer (docs/09 §6 stage 1). */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { detectLanguage, normalizeMessage, parseDate, parseTime, timeOptions } from "../src/modules/ai/assistant.normalize";
+import { detectLanguage, findTimes, normalizeMessage, parseDate, parseTime, timeOptions } from "../src/modules/ai/assistant.normalize";
 
 /* Thursday. */
 const TODAY = "2026-11-26";
@@ -49,6 +49,35 @@ describe("normalizer: dates (kal and parso read forwards)", () => {
     assert.deepEqual(norm("31/02").date, { kind: "invalid" });
     assert.deepEqual(parseDate("2026-13-01", TODAY), { kind: "invalid" });
   });
+});
+
+describe("normalizer: half hours in digits (plan 85)", () => {
+  const cases: Array<[string, string[]]> = [
+    ["half past 4 pm", ["16:30"]],
+    ["at half past 4 pm", ["16:30"]],
+    ["half past 4", ["04:30", "16:30"]],
+    ["kal half past 10 am book karo", ["10:30"]],
+    ["saadhe 4 pm", ["16:30"]],
+    ["saadhe 4pm", ["16:30"]],
+    ["sadhe 12 pm", ["12:30"]],
+    ["शाम साढे 4 बजे", ["16:30"]],
+    ["साढे 4 बजे", ["04:30", "16:30"]],
+    // Unchanged beside them.
+    ["4 pm", ["16:00"]],
+    ["4:15 pm", ["16:15"]],
+    ["paune 4 pm", ["15:45"]],
+    ["paune 4 baje", ["03:45", "15:45"]],
+  ];
+  for (const [text, expected] of cases) {
+    it(`${JSON.stringify(text)} → ${expected.join(" or ")}`, () => {
+      const { plain, time } = normalizeMessage(text, "2026-11-26");
+      assert.deepEqual(timeOptions(time), expected);
+      const [span, ...more] = findTimes(plain);
+      assert.ok(span && more.length === 0);
+      const day = plain.startsWith("शाम") ? "शाम " : "";
+      assert.deepEqual(timeOptions(parseTime(day + plain.slice(span.start, span.end))), expected);
+    });
+  }
 });
 
 describe("normalizer: times", () => {

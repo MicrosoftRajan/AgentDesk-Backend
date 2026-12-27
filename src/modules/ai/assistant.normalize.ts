@@ -13,6 +13,7 @@ reference from now on. Pure and deterministic; the text is never logged or store
 - number words (plan 83): one to twelve in English, Hinglish and Hindi, read only as a clock time
   next to a time word ("chaar baje", "saadhe teen baje"). The message itself is never rewritten, so a
   name such as "Dr Das" stays a name. Anything unclear gives no time, and the flow asks.
+- half hours (plan 85): "saadhe 4 pm" and "half past 4 pm" are 16:30, not 16:00.
 - medical: words that mark a medical question, used only to pick the refusal wording. */
 
 import { addDays, weekdayOf } from "../../utils/clinic-time";
@@ -97,7 +98,7 @@ export const PM_WORDS: WordList = {
   devanagari: ["दोपहर", "शाम", "रात"],
 };
 const OCLOCK_WORDS = ["baje", "o'clock", "oclock", "बजे"];
-const HALF_PAST_WORDS = ["saadhe", "sadhe", "saade", "साढ़े"];
+const HALF_PAST_WORDS = ["saadhe", "sadhe", "saade", "साढ़े", "साढे"];
 
 /* Plan 83. The only number words that are read; everything else stays unread. "sat" is also Saturday, so
 it counts as seven only directly before "baje". */
@@ -123,7 +124,7 @@ const NUMBER_WORDS: ReadonlyMap<string, number> = new Map(
 type Quarter = "sava" | "saadhe" | "paune";
 const QUARTER_WORDS: ReadonlyMap<string, Quarter> = new Map([
   ...["sava", "sawa", "सवा"].map((w) => [nfc(w), "sava"] as const),
-  ...[...HALF_PAST_WORDS, "साढे"].map((w) => [nfc(w), "saadhe"] as const),
+  ...HALF_PAST_WORDS.map((w) => [nfc(w), "saadhe"] as const),
   ...["paune", "पौने"].map((w) => [nfc(w), "paune"] as const),
 ]);
 
@@ -305,6 +306,8 @@ function meridiemWord(plain: string): "am" | "pm" | null {
 }
 
 const HALF = HALF_PAST_WORDS.map(nfc).join("|");
+/* Plan 85: "saadhe 4 pm" and "half past 4 pm", read before the plain "4 pm" inside them. */
+const HALF_RE = new RegExp(`(?:^| )(?:${HALF}|half past) (\\d{1,2})(?: ?(am|pm|a\\.m|p\\.m))?(?= |$)`);
 const QUARTER = [...QUARTER_WORDS.keys()].join("|");
 const SAVA_PAUNE = [...QUARTER_WORDS].flatMap(([w, q]) => (q === "saadhe" ? [] : [w])).join("|");
 const SAVA_PAUNE_RE = new RegExp(`(?:^| )(${SAVA_PAUNE}) (\\d{1,2}) ?(${OCLOCK}|am|pm|a\\.m|p\\.m)?(?: ([^ ]+))?(?= |$)`);
@@ -384,6 +387,8 @@ export function parseTime(plain: string): TimeHint | null {
   if (shifted && (shifted[3] || (meridiemWord(plain) && !UNIT_WORDS.has(shifted[4] ?? "")))) {
     return quarterTime(QUARTER_WORDS.get(shifted[1]!)!, Number(shifted[2]), plain);
   }
+  const half = plain.match(HALF_RE);
+  if (half?.[2]) return fromHour(Number(half[1]), 30, half[2].startsWith("a") ? "am" : "pm");
   const explicit = plain.match(/(?:^| |@)(\d{1,2})(?:[:.](\d{2}))? ?(am|pm|a\.m|p\.m)(?= |$)/);
   if (explicit) {
     const h = Number(explicit[1]);
@@ -392,7 +397,6 @@ export function parseTime(plain: string): TimeHint | null {
     return withMeridiem(h, m, explicit[3]!.startsWith("a") ? "am" : "pm");
   }
   const meridiem = meridiemWord(plain);
-  const half = plain.match(new RegExp(`(?:^| )(?:${HALF}) (\\d{1,2})(?= |$)`));
   if (half) return fromHour(Number(half[1]), 30, meridiem);
   const colon = plain.match(/(?:^| |@)(\d{1,2}):(\d{2})(?= |$)/);
   if (colon) return fromHour(Number(colon[1]), Number(colon[2]), meridiem, colon[1]!.length === 2 && colon[1]!.startsWith("0"));
@@ -408,8 +412,8 @@ export function parseTime(plain: string): TimeHint | null {
 const DIGIT_TIME_RE = new RegExp(
   "(?<=^| |@)(?:" +
     [
-      `(?:at )?(?:(?:${QUARTER}) )?\\d{1,2}(?:[:.]\\d{2})? ?(?:am|pm|a\\.m|p\\.m|${OCLOCK})`,
-      `(?:${QUARTER}) \\d{1,2}`,
+      `(?:at )?(?:(?:${QUARTER}|half past) )?\\d{1,2}(?:[:.]\\d{2})? ?(?:am|pm|a\\.m|p\\.m|${OCLOCK})`,
+      `(?:at )?(?:${QUARTER}|half past) \\d{1,2}`,
       "(?:at )?\\d{1,2}:\\d{2}",
       "at \\d{1,2}",
       "noon|midday",
