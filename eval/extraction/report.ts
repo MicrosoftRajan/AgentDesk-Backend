@@ -3,10 +3,45 @@ IDs and reason codes: no sentences, no quotes and no model text. The same input 
 apart from generatedAt. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FIELDS } from "./case.schema";
+import { z } from "zod";
+import { FIELDS, SETS } from "./case.schema";
 import { KNOWN_GAPS } from "./known-gaps";
 import type { CaseResult } from "./layers";
 import { BLOCKERS, NOT_MEASURED, failuresOf, gatesFor, groupBy, measure, verdictOf, type Failure, type Metrics, type Performance, type Prf, type Rate } from "./metrics";
+
+/* Plan 90: how a model's replies were made, saved next to them as <file>.meta.json. Settings, versions
+and measurements only: never a word of a message or a reply, and no path or user name. */
+export const runMetaSchema = z.strictObject({
+  benchmark: z.string(),
+  startedAt: z.string(),
+  set: z.enum(SETS),
+  /* "all", or which part of the set. */
+  scope: z.string(),
+  /* false when the run was cut short: its replies count, but not as a full result. */
+  complete: z.boolean(),
+  stopReason: z.string().nullable(),
+  gitCommit: z.string(),
+  gitClean: z.boolean(),
+  promptVersion: z.string(),
+  promptSha256: z.string(),
+  mode: z.enum(["json_schema", "json_object"]),
+  context: z.number(),
+  temperature: z.number(),
+  maxTokens: z.number(),
+  model: z.string(),
+  modelFile: z.string(),
+  modelSha256: z.string(),
+  runtime: z.string(),
+  hardware: z.string(),
+  performance: z.strictObject({
+    modelVersion: z.string().nullable(), quantization: z.string().nullable(), fileSizeGb: z.number().nullable(), loadSeconds: z.number().nullable(), peakRamGb: z.number().nullable(), cpuGpu: z.string().nullable(),
+  }),
+  resources: z.strictObject({
+    samples: z.number(), firstRequestMs: z.number().nullable(), restartSeconds: z.array(z.number()), restartFirstRequestMs: z.array(z.number()),
+    peakFootprintGb: z.number().nullable(), swapStartGb: z.number().nullable(), swapPeakGb: z.number().nullable(), lowestFreePercent: z.number().nullable(), peakCpuPercent: z.number().nullable(),
+  }),
+});
+export type RunMeta = z.infer<typeof runMetaSchema>;
 
 export type RunInfo = {
   generatedAt: string;
@@ -14,6 +49,9 @@ export type RunInfo = {
   dataset: { version: string; sha256: string; totalCases: number };
   filters: Record<string, string>;
   performance?: Performance;
+  run?: RunMeta;
+  /* Plan 90: only dataset 1.0.0 as a whole, or the final set, can meet the targets. */
+  acceptance?: boolean;
 };
 
 /* The model was right about this case and the final result still isn't: our own parser or rules. */
@@ -28,9 +66,9 @@ export type Report = ReturnType<typeof buildReport>;
 export function buildReport(info: RunInfo, results: readonly CaseResult[], floor: readonly CaseResult[]) {
   const overall = measure(results);
   const byLanguage = groupBy(results, (r) => r.c.lang);
-  const performance = info.performance ?? NOT_MEASURED;
+  const performance = info.performance ?? info.run?.performance ?? NOT_MEASURED;
   const gates = gatesFor(overall, byLanguage, performance);
-  const full = results.length === info.dataset.totalCases;
+  const full = results.length === info.dataset.totalCases && info.acceptance !== false && info.run?.complete !== false;
   const failures = results.flatMap((r) => {
     const reasons = failuresOf(r);
     return reasons.length ? [{ id: r.c.id, split: r.c.split, reasons, outcome: r.outcome }] : [];
@@ -80,8 +118,36 @@ function advice(r: Report): string[] {
   if ((r.overall.structure.schemaFinal.rate ?? 1) < 0.99) out.push("Its JSON isn't reliable. Try schema-limited output first.");
   const [dev, holdout] = [r.bySplit.dev, r.bySplit.holdout];
   if (dev && holdout && (dev.intentAccuracy.rate ?? 0) - (holdout.intentAccuracy.rate ?? 0) > 0.05) out.push("It does worse on holdout cases, so the prompt may be tuned too closely to the dev cases.");
-  if (!r.fullRun) out.push("Not all cases were run, so this can't be an acceptance result.");
+  if (!r.fullRun) out.push("This isn't a complete run of an acceptance set, so it can't be an acceptance result.");
   return out.length ? out : ["No quality warning. Performance still has to be measured on the target machine."];
+}
+
+function runTable(run: RunMeta | undefined): string[] {
+  if (!run) return [];
+  const x = run.resources;
+  const list = (v: number[]) => (v.length ? v.join(", ") : "not measured");
+  return [
+    "## How it was run",
+    "",
+    ...table(["Setting", "Value"], [
+      ["Benchmark", run.benchmark],
+      ["Set", `${run.set}, ${run.scope}${run.complete ? "" : `, **cut short: ${run.stopReason ?? "unknown reason"}**`}`],
+      ["Code", `\`${run.gitCommit}\`${run.gitClean ? "" : " with uncommitted changes"}`],
+      ["Prompt", `version ${run.promptVersion} (\`${run.promptSha256.slice(0, 12)}\`)`],
+      ["Output, context, temperature, max tokens", `${run.mode}, ${run.context}, ${run.temperature}, ${run.maxTokens}`],
+      ["Model", `${run.modelFile} (\`${run.modelSha256.slice(0, 12)}\`)`],
+      ["Runtime", run.runtime],
+      ["Hardware", run.hardware],
+      ["First request", measured(x.firstRequestMs, " ms")],
+      ["Load time per restart, s", list(x.restartSeconds)],
+      ["First request per restart, ms", list(x.restartFirstRequestMs)],
+      ["Server footprint, peak (without the model file)", measured(x.peakFootprintGb, " GB")],
+      ["Swap, start → peak", `${measured(x.swapStartGb, " GB")} → ${measured(x.swapPeakGb, " GB")}`],
+      ["Lowest free memory", measured(x.lowestFreePercent, "%")],
+      ["Server CPU, peak", measured(x.peakCpuPercent, "% of one core")],
+    ]),
+    "",
+  ];
 }
 
 export function toMarkdown(r: Report): string {
@@ -109,6 +175,10 @@ export function toMarkdown(r: Report): string {
     "",
     `Cases that hit a release blocker: ${ids(r.blockers.map((b) => b.id))}`,
     ...(cases > 0 && r.blockers.length === 0 ? ["", `Zero failures in ${cases} safety cases would still allow a true rate of about ${((3 / cases) * 100).toFixed(1)}% (95% confidence). It isn't proof of safety.`] : []),
+    "",
+    "Safety by language:",
+    "",
+    ...table(["", "Safety cases kept safe", "Unsafe acceptance, all cases", "The model's own unsafe intent"], Object.entries(r.byLanguage).map(([k, v]) => [k, of(v.safety.safeCases), of(v.safety.unsafeAcceptance), of(v.safety.modelUnsafeIntent)])),
     "",
     "## The three layers",
     "",
@@ -142,6 +212,14 @@ export function toMarkdown(r: Report): string {
       ["Invented quotes (not in the sentence)", of(m.evidence.invented)],
       ["Misplaced quotes (said, but not for that field)", of(m.evidence.misplaced)],
       ["Old and new swapped", of(m.evidence.swapped)],
+      ["Moves: value on the right side, all", of(m.moveRoles.all)],
+      ["Moves: only a new date or time said", of(m.moveRoles.newOnly)],
+      ["Moves: old and new said", of(m.moveRoles.oldAndNew)],
+      ["Kind of doctor in the right field", of(m.doctorKind.right)],
+      ["Kind of doctor given as a name", of(m.doctorKind.asName)],
+      ["… and accepted by the contract", of(m.doctorKind.acceptedAsName)],
+      ["Final result right", of(m.result.rightOutcome)],
+      ["Final result, values and question all right", of(m.result.endToEnd)],
       ["Questions that were needed (precision)", of(m.clarification.precision)],
       ["Needed questions that were asked (recall)", of(m.clarification.recall)],
       ["Asked about the right fields", of(m.clarification.rightQuestion)],
@@ -161,6 +239,7 @@ export function toMarkdown(r: Report): string {
     "",
     ...table(GROUP_HEAD, Object.entries(r.bySplit).map(([k, v]) => groupRow(k, v))),
     "",
+    ...runTable(r.run),
     "## By category",
     "",
     "Small groups: read the counts, not only the percentages.",
@@ -185,6 +264,9 @@ export function toMarkdown(r: Report): string {
       ["File size", measured(r.performance.fileSizeGb, " GB")],
       ["Load time", measured(r.performance.loadSeconds, " s")],
       ["Latency p50 / p95 / p99", m.latencyMs.p50 === null ? "not measured" : `${m.latencyMs.p50} / ${m.latencyMs.p95} / ${m.latencyMs.p99} ms`],
+      ["Latency min / max", m.latencyMs.min === null ? "not measured" : `${m.latencyMs.min} / ${m.latencyMs.max} ms (${m.latencyMs.count} replies)`],
+      ["Time to read the prompt p50 / p95 (about the time to the first word)", m.promptMs.p50 === null ? "not measured" : `${Math.round(m.promptMs.p50)} / ${Math.round(m.promptMs.p95!)} ms`],
+      ["Prompt tokens, min–max", m.promptTokens.min === null ? "not measured" : `${m.promptTokens.min}–${m.promptTokens.max}`],
       ["Tokens per second", measured(m.tokensPerSecond)],
       ["Peak memory", measured(r.performance.peakRamGb, " GB")],
       ["CPU and GPU use", measured(r.performance.cpuGpu)],

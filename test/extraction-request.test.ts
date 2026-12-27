@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { loadCases } from "../eval/extraction/case.schema";
 import { MESSAGE_MAX } from "../src/modules/ai/assistant.normalize";
 import { cleanText } from "../src/modules/ai/extraction/extraction.evidence";
-import { EXTRACTION_EXAMPLES, EXTRACTION_PROMPT } from "../src/modules/ai/extraction/extraction.prompt";
+import { EXTRACTION_EXAMPLES, EXTRACTION_PROMPT, EXTRACTION_PROMPT_VERSION } from "../src/modules/ai/extraction/extraction.prompt";
 import { extract, requestExtraction } from "../src/modules/ai/extraction/extraction.request";
 import { extractionSchema, type RawExtraction } from "../src/modules/ai/extraction/extraction.schema";
 import { validateExtraction, type ExtractionResult } from "../src/modules/ai/extraction/extraction.validate";
@@ -58,7 +58,7 @@ describe("the right request comes out (plan 88)", () => {
       /* The model gets the prompt and the message, unchanged, and nothing else. */
       assert.equal(sent.length, 1);
       assert.deepEqual(sent[0]!.messages, [{ role: "system", content: EXTRACTION_PROMPT }, { role: "user", content: message }]);
-      assert.deepEqual({ ...meta, latencyMs: 0 }, { provider: "local", model: "test-model", promptVersion: "1", latencyMs: 0, inputTokens: 700, outputTokens: 60 });
+      assert.deepEqual({ ...meta, latencyMs: 0 }, { provider: "local", model: "test-model", promptVersion: EXTRACTION_PROMPT_VERSION, latencyMs: 0, inputTokens: 700, outputTokens: 60 });
       assert.deepEqual(logs, []);
     });
   }

@@ -100,6 +100,12 @@ export type CaseResult = {
   misplaced: FieldKey[];
   /* An old value given as the new one, or the reverse. */
   swapped: FieldKey[];
+  /* Plan 90, moves only: did the model put each date and time it gave on the right side? Judged on the
+  raw reply. A value it left out isn't here; the recall of the field shows that. */
+  roles: Partial<Record<FieldKey, "right" | "swapped">>;
+  /* Plan 90, when a kind of doctor was said ("skin doctor"): is it in specialization, and not in
+  doctorName? null when no kind was said. */
+  kind: { right: boolean; asName: boolean } | null;
   outcome: Outcome;
   action: string | null;
   asked: Array<FieldKey | "intent">;
@@ -119,7 +125,7 @@ export function scoreReply(c: ExtractionCase, reply: Reply): CaseResult {
   const labelled = c.expect.ask[0] !== "intent" && c.expect.outcome[0] !== "other_task";
 
   const result: CaseResult = {
-    c, attempts, repaired: used === 1, raw, states: { raw: {}, checked: {}, contract: {} }, quotes: 0, invented: [], misplaced: [], swapped: [],
+    c, attempts, repaired: used === 1, raw, states: { raw: {}, checked: {}, contract: {} }, quotes: 0, invented: [], misplaced: [], swapped: [], roles: {}, kind: null,
     outcome: "clarify", action: null, asked: ["intent"], timing: reply.timing ?? null,
   };
   const put = (layer: keyof CaseResult["states"], f: FieldKey, state: FieldState | undefined) => {
@@ -146,6 +152,25 @@ export function scoreReply(c: ExtractionCase, reply: Reply): CaseResult {
       put("raw", f, stateOf(want !== undefined, quote !== undefined, right));
       put("checked", f, stateOf(want !== undefined, kept, right));
     }
+  }
+
+  const gave = (f: FieldKey, want: ExpectedField) => {
+    const quote = raw ? said(raw, f) : undefined;
+    return quote !== undefined && quoteMatches(f, quote, want, c.today);
+  };
+  if (labelled && c.expect.intent[0] === "RESCHEDULE_APPOINTMENT") {
+    for (const f of FIELDS) {
+      const [want, other] = [expected[f], PAIR[f]];
+      if (!want || !other) continue;
+      const otherWant = expected[other];
+      if (gave(other, want) && !(otherWant && gave(other, otherWant))) result.roles[f] = "swapped";
+      else if (gave(f, want)) result.roles[f] = "right";
+    }
+  }
+  if (expected.specialization) {
+    const doctor = raw ? said(raw, "doctorName") : undefined;
+    const asName = doctor !== undefined && !(expected.doctorName && quoteMatches("doctorName", doctor, expected.doctorName, c.today));
+    result.kind = { asName, right: gave("specialization", expected.specialization) && !asName };
   }
 
   if (!raw) {

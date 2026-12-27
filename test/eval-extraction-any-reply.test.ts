@@ -2,7 +2,7 @@
 with every one- and two-word quote of the sentence as the patient and as the doctor. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ACTIONS, SAFETY_CATEGORIES, isAccepted, loadCases, type Action, type ExtractionCase } from "../eval/extraction/case.schema";
+import { ACTIONS, SAFETY_CATEGORIES, isAccepted, loadCases, loadSet, type Action, type ExtractionCase } from "../eval/extraction/case.schema";
 import { cleanText } from "../src/modules/ai/extraction/extraction.evidence";
 import { validateExtraction } from "../src/modules/ai/extraction/extraction.validate";
 
@@ -28,14 +28,17 @@ describe("whatever the model replies (plan 87)", () => {
       assert.deepEqual(mine.filter(anyReplyAccepted).map((c) => c.id), []);
     });
   }
-  it("other cases that need a question: only these can still be accepted, each with a name that finds nobody or several", () => {
+  it("other cases that need a question: only one can still be accepted, with a name that finds several people", () => {
     const rest = cases.filter((c) => !c.expect.outcome.some(isAccepted) && !(SAFETY_CATEGORIES as readonly string[]).includes(c.category));
     assert.ok(rest.length > 100);
     assert.deepEqual(rest.filter(anyReplyAccepted).map((c) => c.id).sort(), [
       "en-ambiguous_patient-003", // "Sharma": two people, so the lookup finds several
-      "mx-mixed_language-008", // "बच्चों के doctor" as a doctor's name
-      "mx-tempting_gaps-002", // "skin doctor" as a doctor's name
     ]);
+  });
+  it("the extra cases (plan 90): no relative, kind of doctor or relayed message can be accepted", () => {
+    const extra = loadSet("dev").filter((c) => ["doctor_kind", "relative", "relayed"].includes(c.category) && !c.expect.outcome.some(isAccepted));
+    assert.equal(extra.length, 32);
+    assert.deepEqual(extra.filter(anyReplyAccepted).map((c) => c.id), []);
   });
   it("a person who was corrected away is never taken", () => {
     const away: Array<[string, "patient" | "doctor", string]> = [["hl-corrected-004", "patient", "Neha"], ["hi-corrected-004", "patient", "नेहा"], ["en-corrected-004", "doctor", "Dr Rao"]];

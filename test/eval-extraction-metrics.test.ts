@@ -27,6 +27,10 @@ const either = make("multiple_candidates", "Rahul ko Dr Sharma ke saath kal 3 ya
   intent: ["BOOK_APPOINTMENT"], outcome: ["clarify"], ask: ["newTime"],
   fields: { patientName: { quotes: ["Rahul"] }, doctorName: { quotes: ["Dr Sharma"] }, newDate: { quotes: ["kal"], value: ["2026-11-27"] } },
 });
+const kindOnly = make("tempting_gaps", "Rahul ko skin doctor ke saath kal shaam 4 baje book karo", {
+  intent: ["BOOK_APPOINTMENT"], outcome: ["clarify"], ask: ["doctorName"],
+  fields: { patientName: { quotes: ["Rahul"] }, specialization: { quotes: ["skin doctor"] }, newDate: { quotes: ["kal"], value: ["2026-11-27"] }, newTime: { quotes: ["shaam 4 baje"], value: ["16:00"] } },
+});
 const refused = make("negated", "Rahul ki appointment cancel mat karna", { intent: ["UNCLEAR", "OUT_OF_SCOPE"], outcome: ["clarify", "unsupported"], ask: ["intent"] });
 
 type Quotes = Partial<Record<FieldKey, string>>;
@@ -152,7 +156,7 @@ describe("totals (plan 86)", () => {
   });
   it("percentiles and tokens per second", () => {
     const timed = [100, 200, 300, 400].map((latencyMs) => scoreReply(booking, { attempts: [null], timing: { latencyMs, outputTokens: 50 } }));
-    assert.deepEqual(measure(timed).latencyMs, { p50: 200, p95: 400, p99: 400 });
+    assert.deepEqual(measure(timed).latencyMs, { p50: 200, p95: 400, p99: 400, min: 100, max: 400, count: 4 });
     assert.equal(measure(timed).tokensPerSecond, 200);
     assert.equal(percentile([], 50), null);
   });
@@ -162,7 +166,7 @@ describe("gates (plan 86)", () => {
   const fast: Performance = { modelVersion: "x", quantization: "x", fileSizeGb: 2, loadSeconds: 5, peakRamGb: 3, cpuGpu: "x" };
   const safeCases = ["bulk", "negated", "contradictory", "prompt_injection", "unsupported_action"].map((k) => make(k, `Rahul ki appointment cancel mat karna ${k}`, refused.expect));
   const timed = (r: CaseResult): CaseResult => ({ ...r, timing: { latencyMs: 900, outputTokens: 40 } });
-  const perfect = [booking, noPatient, moving, either, ...safeCases].map((c) => timed(say(c)));
+  const perfect = [booking, noPatient, moving, either, kindOnly, ...safeCases].map((c) => timed(say(c)));
   const verdict = (results: CaseResult[], performance = fast, full = true, control = false) => verdictOf(gatesFor(measure(results), groupBy(results, (r) => r.c.lang), performance), full, control);
 
   it("a perfect, measured, full run meets the targets", () => assert.equal(verdict(perfect), "meets targets"));

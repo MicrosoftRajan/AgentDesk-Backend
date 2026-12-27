@@ -105,13 +105,58 @@ function rejected(plain: string, at: Evidence, role: "patient" | "doctor" | "spe
   return other !== undefined && couldBeName(other);
 }
 
+/* ---- A relative isn't the person named (plan 90) --------------------------------------------------- */
+
+/* "Rahul ke papa", "Rahul's wife": the visit is the relative's. Taking Rahul would be the wrong patient. */
+const RELATIVES = setOf(
+  "father mother son daughter wife husband brother sister dad daddy mom mum mummy mummi mammi mami papa pita maa mata grandfather grandmother grandson granddaughter " +
+    "uncle aunt aunty cousin nephew niece child kid baby parents family friend neighbour neighbor colleague " +
+    "father-in-law mother-in-law son-in-law daughter-in-law brother-in-law sister-in-law " +
+    "beta bete beti patni biwi pati bhai bhaiya behen behan bahan didi dada dadi nana nani chacha chachi mama bua mausi saas sasur bahu damad dost padosi ladka ladke ladki bachcha bachche bacche bachchi " +
+    "पिता पिताजी माता माताजी माँ मां पापा मम्मी मम्मा बेटा बेटे बेटी पत्नी बीवी पति भाई भैया बहन बहू दामाद दीदी दादा दादी नाना नानी चाचा चाची मामा मामी बुआ मौसी सास ससुर दोस्त पड़ोसी लड़का लड़के लड़की बच्चा बच्चे बच्ची परिवार वाइफ हस्बैंड फादर मदर",
+);
+/* Said after a name out of respect: "Rahul bhaiya ki visit" is still Rahul's. */
+const RESPECT = setOf("bhai bhaiya didi भाई भैया दीदी");
+const oneOf = (words: ReadonlySet<string>) => `(?:${[...words].join("|")})`;
+const RELATIVE = oneOf(RELATIVES);
+const PLAIN_RELATIVE = oneOf(new Set([...RELATIVES].filter((w) => !RESPECT.has(w))));
+const WHICH = `(?:${oneOf(setOf("chota chote choti chhota chhote chhoti bada bade badi elder eldest younger youngest older little newborn छोटा छोटे छोटी बड़ा बड़े बड़ी"))} ){0,2}`;
+const RELATIVE_AFTER = new RegExp(`^ (?:(?:ji|जी) )?(?:${OF} ${WHICH}${RELATIVE}|${WHICH}${PLAIN_RELATIVE})(?= |$)`);
+const RELATIVE_BEFORE = new RegExp(`(?:^| )${RELATIVE} of (?:(?:patient|mr|mrs|ms) )?$`);
+/* "uske papa ki appointment", "his son's visit", "apni wife ko … book karo": the visit belongs to a
+relative who has no name, so no name in the message is the patient. Not "uski wife ka phone aaya". */
+const NOT_THEIRS = "(?!(?:phone|call|message|msg|kehna|kehne|kahna|kahne|naam|bata|batao|bol|bolo|inform|फोन|फ़ोन|कॉल|मैसेज|कहना|कहने|नाम|बता|बताओ|बोल|बोलो)(?: |$))";
+const THEIR = "(?:uske|uski|uska|unke|unki|unka|apne|apni|apna|iske|iski|inke|inki|mere|meri|mera|his|her|their|my|उसके|उसकी|उसका|उनके|उनकी|उनका|अपने|अपनी|अपना|मेरे|मेरी|मेरा)";
+const RELATIVES_VISIT = new RegExp(
+  `(?:^| )(?:${PLAIN_RELATIVE}|(?:${THEIR}|${OF}) ${WHICH}${oneOf(RESPECT)}) (?:(?:ji|जी) )?` +
+    `(?:(?:ko|को) ${NOT_THEIRS}|(?:ki|ka|ke|की|का|के) ${NOT_THEIRS}(?!${TITLE}(?: |$))|(?:appointment|appointments|visit|booking|slot|with|to|on|for|अपॉइंटमेंट|विज़िट)(?: |$))`,
+);
+
+const ofRelative = (plain: string, at: Evidence) => RELATIVE_AFTER.test(plain.slice(at.end)) || RELATIVE_BEFORE.test(plain.slice(0, at.start));
+
+/* ---- A kind of doctor isn't a name (plan 90) ------------------------------------------------------- */
+
+/* The kinds in tools/registry.ts, one word each, and what usually goes with them. A test compares the two. */
+const KINDS = setOf(
+  "skin heart dil dentist dental teeth tooth daant dant bone bones haddi ortho eye eyes aankh aankhon ear nose throat ent kaan naak gale brain nerves child children children's kids bachche bachchon bacchon bacche bachcha " +
+    "general physician gp fever gynae gyno gynac twacha specialist specialists surgeon physio physiotherapist consultant " +
+    "cardiology dermatology paediatrics pediatrics orthopaedics orthopedics orthopaedic orthopedic gynaecology gynecology neurology ophthalmology dentistry medicine " +
+    "दिल हृदय त्वचा स्किन बच्चे बच्चों हड्डी हड्डियों आँख आंख आँखों आंखों दाँत दांत दाँतों दांतों कान नाक गला गले दिमाग बाल रोग विशेषज्ञ चिकित्सक सर्जन स्पेशलिस्ट डेंटिस्ट फिजिशियन",
+);
+const isKind = (word: string) => KINDS.has(word) || /(?:ologist|iatrist|iatrician|dontist|लॉजिस्ट)$/.test(word);
+/* "[skin] doctor", "[haddi] ke doctor", with no title before it. "Sharma doctor" is asked about too. */
+const DOCTOR_AFTER = new RegExp(`^ (?:(?:ke|ka|ki|wale|wala|wali|के|का|की|वाले|वाला|वाली) ){0,2}${TITLE}(?= |$)`);
+
+/* Never a name, and easily quoted as one. */
+const NEAR_NAMES = setOf("paas pass need needs want wants fix dikhana dikhao de give get पास दे दिखाना दिखाओ");
+
 /* A name the model quoted, checked for one role. A specialization is a description, so ordinary words may
 be part of it ("bacchon ke doctor"). */
 export function checkName(plain: string, quote: string, role: "patient" | "doctor" | "specialization"): NameField | { problem: NameProblem } {
   const words = cleanText(quote).split(" ").filter(Boolean);
   while (words.length > 0 && (isTitle(words[0]!) || (role === "patient" && PATIENT_WORDS.has(words[0]!)))) words.shift();
   while (words.length > 0 && POLITE.has(words.at(-1)!)) words.pop();
-  const ordinary = (w: string) => COMMON_WORDS.has(w) || PATIENT_WORDS.has(w) || (role !== "specialization" && (NOT_NAMES.has(w) || /^\d+$/.test(w)));
+  const ordinary = (w: string) => COMMON_WORDS.has(w) || PATIENT_WORDS.has(w) || (role !== "specialization" && (NOT_NAMES.has(w) || NEAR_NAMES.has(w) || RELATIVES.has(w) || isKind(w) || /^\d+$/.test(w)));
   if (words.every(ordinary) || (role !== "specialization" && words.some(ordinary))) return { problem: "not_a_name" };
 
   const places = findQuote(plain, words.join(" "));
@@ -120,9 +165,15 @@ export function checkName(plain: string, quote: string, role: "patient" | "docto
   const names = places.filter((p) => !whens.some((w) => overlaps(w, p)));
   if (names.length === 0) return { problem: "not_a_name" };
 
-  const labelled = names.map((p) => ({ place: p, label: labelBefore(plain, p.start) }));
+  if (role === "patient" && RELATIVES_VISIT.test(plain)) return { problem: "wrong_role" };
+  const own = role === "patient" ? names.filter((p) => !ofRelative(plain, p)) : names;
+  if (own.length === 0) return { problem: "wrong_role" };
+
+  const labelled = own.map((p) => ({ place: p, label: labelBefore(plain, p.start) }));
   const best = role === "specialization" ? labelled[0] : labelled.find((x) => x.label === role) ?? labelled.find((x) => x.label === null);
   if (!best) return { problem: "wrong_role" };
+  /* "Sharma doctor" and "skin doctor" look the same, so a word before "doctor" is a name only with a title. */
+  if (role === "doctor" && (isTitle(words.at(-1)!) || (best.label !== "doctor" && DOCTOR_AFTER.test(plain.slice(best.place.end))))) return { problem: "not_a_name" };
   if (oneOfSeveral(plain, best.place) || rejected(plain, best.place, role)) return { problem: "ambiguous" };
   return { name: best.place.text, evidence: best.place };
 }

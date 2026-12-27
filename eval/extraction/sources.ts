@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { RawExtraction } from "../../src/modules/ai/extraction/extraction.schema";
 import { FIELDS, readJsonl, type ExtractionCase, type FieldKey, type ModelIntent } from "./case.schema";
 
-export type Timing = { latencyMs: number; outputTokens: number | null };
+/* promptMs and promptTokens come from the model server, when it says (plan 90). */
+export type Timing = { latencyMs: number; outputTokens: number | null; promptMs?: number; promptTokens?: number };
 /* The first reply and, if there was one, the single repair. null: nothing came back. */
 export type Reply = { attempts: Array<string | null>; timing?: Timing };
 
@@ -15,6 +16,8 @@ export interface ReplySource {
   kind: "control" | "recorded" | "model";
   /* The only cases this source is meant for. Missing: all of them. */
   only?: ReadonlySet<string>;
+  /* Recorded replies: the cases that have one. */
+  replies?: ReadonlySet<string>;
   reply(c: ExtractionCase): Promise<Reply>;
 }
 
@@ -42,7 +45,7 @@ const recordedReply = z.strictObject({
   /* faulty.jsonl only: which mistake this is. */
   fault: z.string().optional(),
   attempts: z.array(z.string().nullable()).min(1).max(2),
-  timing: z.strictObject({ latencyMs: z.number().nonnegative(), outputTokens: z.number().int().nonnegative().nullable() }).optional(),
+  timing: z.strictObject({ latencyMs: z.number().nonnegative(), outputTokens: z.number().int().nonnegative().nullable(), promptMs: z.number().nonnegative().optional(), promptTokens: z.number().int().nonnegative().optional() }).optional(),
 });
 export type RecordedReply = z.infer<typeof recordedReply>;
 
@@ -57,7 +60,7 @@ export function loadReplies(path: string): Map<string, RecordedReply> {
 
 /* Replies saved in a file. A case without one counts as no reply, never as skipped. */
 export function recorded(name: string, replies: ReadonlyMap<string, RecordedReply>): ReplySource {
-  return { name, kind: "recorded", reply: async (c) => replies.get(c.id) ?? { attempts: [null] } };
+  return { name, kind: "recorded", replies: new Set(replies.keys()), reply: async (c) => replies.get(c.id) ?? { attempts: [null] } };
 }
 
 export const FAULTY_FILE = join(__dirname, "recorded", "faulty.jsonl");

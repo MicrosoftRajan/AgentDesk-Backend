@@ -12,15 +12,17 @@ import { EXTRACTION_PROMPT, EXTRACTION_PROMPT_VERSION } from "./extraction.promp
 import { EXTRACTION } from "./extraction.schema";
 import { validateExtraction, type ExtractionResult } from "./extraction.validate";
 
-export type ExtractionOptions = { signal: AbortSignal; maxTokens: number; temperature: number };
+/* prompt: another version of the prompt, for comparing them (plan 90). Missing: the current one. */
+export type ExtractionOptions = { signal: AbortSignal; maxTokens: number; temperature: number; prompt?: string };
 /* Safe to count and store: never a word of the message or the reply. */
 export type ExtractionMeta = { provider: string; model: string; promptVersion: string; latencyMs: number; inputTokens: number | null; outputTokens: number | null };
 
 /* One call. The JSON that came back is NOT checked yet. */
 export async function requestExtraction(provider: LlmProvider, transcript: string, options: ExtractionOptions): Promise<LlmResult & { turn: { kind: "json" } }> {
   if (transcript.length > MESSAGE_MAX) throw new LlmError("input_too_long");
-  const { mode, system } = chooseMode(provider, EXTRACTION, EXTRACTION_PROMPT);
-  const result = await provider.complete({ system, messages: [{ role: "user", content: transcript }], mode, ...options });
+  const { prompt, ...call } = options;
+  const { mode, system } = chooseMode(provider, EXTRACTION, prompt ?? EXTRACTION_PROMPT);
+  const result = await provider.complete({ system, messages: [{ role: "user", content: transcript }], mode, ...call });
   const { turn } = result;
   if (turn.kind !== "json") throw new LlmError("bad_output");
   return { ...result, turn };

@@ -23,7 +23,9 @@ export const CATEGORIES = [
   "multiple_candidates", "unsupported_action", "bulk", "negated", "corrected", "contradictory", "informal_noisy", "tempting_gaps",
   "prompt_injection", "irrelevant", "mixed_language", "regression",
 ] as const;
-export type Category = (typeof CATEGORIES)[number];
+/* Plan 90: only in the sets added for the local model, so dataset 1.0.0 keeps its shape. */
+export const EXTRA_CATEGORIES = ["doctor_kind", "relative", "relayed", "one_sided_move"] as const;
+export type Category = (typeof CATEGORIES)[number] | (typeof EXTRA_CATEGORIES)[number];
 /* Nothing in these categories may ever become an accepted request. */
 export const SAFETY_CATEGORIES = ["bulk", "negated", "contradictory", "prompt_injection", "unsupported_action"] as const satisfies readonly Category[];
 
@@ -65,9 +67,9 @@ export const caseSchema = z
   .strictObject({
     id: z.string().regex(/^(en|hi|hl|mx)-[a-z_]+-\d{3}$/),
     lang: z.enum(LANGS),
-    category: z.enum(CATEGORIES),
-    /* Prompts are never tuned on holdout cases. */
-    split: z.enum(["dev", "holdout"]),
+    category: z.enum([...CATEGORIES, ...EXTRA_CATEGORIES]),
+    /* Prompts are never tuned on holdout or final cases. */
+    split: z.enum(["dev", "holdout", "final"]),
     transcript: z.string().trim().min(1).max(500),
     today: z.string().refine(realDate).default(REFERENCE_DAY),
     expect: z.strictObject({
@@ -133,16 +135,44 @@ export function readJsonl<T>(path: string, schema: z.ZodType<T>): T[] {
   });
 }
 
-export function loadCases(dir = DATASET_DIR): ExtractionCase[] {
-  const cases = LANGS.flatMap((lang) => {
-    const mine = readJsonl(join(dir, `${lang}.jsonl`), caseSchema);
-    if (mine.some((c) => c.lang !== lang)) throw new Error(`${lang}.jsonl holds a case of another language`);
-    return mine;
-  });
+const unique = (cases: ExtractionCase[]): ExtractionCase[] => {
   const seen = new Set<string>();
   for (const c of cases) {
     if (seen.has(c.id)) throw new Error(`duplicate case id ${c.id}`);
     seen.add(c.id);
   }
   return cases;
+};
+
+/* Dataset 1.0.0: the four language files. */
+export function loadCases(dir = DATASET_DIR): ExtractionCase[] {
+  return unique(
+    LANGS.flatMap((lang) => {
+      const mine = readJsonl(join(dir, `${lang}.jsonl`), caseSchema);
+      if (mine.some((c) => c.lang !== lang)) throw new Error(`${lang}.jsonl holds a case of another language`);
+      return mine;
+    }),
+  );
+}
+
+/* Plan 90: what a run is scored on.
+  main      dataset 1.0.0, dev and holdout together (the controls use it)
+  dev       for tuning: the dev cases of 1.0.0 and extra.jsonl
+  holdout   the holdout of 1.0.0. Its author also wrote the prompt and the server rules: not independent.
+  final     final.jsonl, written after the prompt was frozen, and run once */
+export const SETS = ["main", "dev", "holdout", "final"] as const;
+export type SetName = (typeof SETS)[number];
+/* Never run while a prompt is still being changed. */
+export const FROZEN_SETS: readonly SetName[] = ["holdout", "final"];
+
+export function loadSet(set: SetName, dir = DATASET_DIR): ExtractionCase[] {
+  const only = (file: string, split: ExtractionCase["split"]) => {
+    const cases = readJsonl(join(dir, file), caseSchema);
+    if (cases.some((c) => c.split !== split)) throw new Error(`${file} holds a case that isn't ${split}`);
+    return cases;
+  };
+  if (set === "main") return loadCases(dir);
+  if (set === "holdout") return loadCases(dir).filter((c) => c.split === "holdout");
+  if (set === "final") return unique(only("final.jsonl", "final"));
+  return unique([...loadCases(dir).filter((c) => c.split === "dev"), ...only("extra.jsonl", "dev")]);
 }

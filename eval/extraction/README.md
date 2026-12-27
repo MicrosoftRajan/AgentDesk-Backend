@@ -1,5 +1,7 @@
 # Extraction eval (plan 86)
 
+**Results of the local model: [RESULTS-2.7.md](RESULTS-2.7.md)** (blocked, not connected).
+
 Measures how well a model picks the intent and copies the right words from a front-desk sentence, in English, Hindi and Hinglish. It is offline: no model, key, network or database. It uses synthetic sentences only and never performs an action.
 
 **Which eval do I need?**
@@ -15,14 +17,18 @@ Measures how well a model picks the intent and copies the right words from a fro
 npm run eval:extraction                              # the two controls: perfect and silent
 npm run eval:extraction -- --source=faulty           # hand-written bad replies
 npm run eval:extraction -- --replies=<file.jsonl>    # recorded replies of a model
+npm run eval:extraction -- --set=dev                 # plan 90: main (default), dev, holdout or final
 #   filters: --lang=en|hi|hinglish|mixed  --category=<name>  --split=dev|holdout
+
+npm run llm:bench -- --set=dev --prompt=1            # the REAL local model; starts and stops llama-server
+npm run llm:smoke                                    # 15 fixed sentences; llama-server must be running
 ```
 
 Reports go to `eval/reports/` (git-ignored) as JSON and Markdown. The command exits with 1 when a release blocker fails, or on an error.
 
 **A recorded reply** is one line: `{"id":"hl-bulk-001","attempts":["<reply text>"]}`. Add a second text if there was a repair, or `null` if nothing came back. `timing` (`{"latencyMs":900,"outputTokens":80}`) is optional. A case without a line counts as no reply.
 
-**A real model** (a later phase) goes through `fromModel` in `model-source.ts`. There is no command for it yet. Bad replies and timeouts count against the model. If the server is down, busy or still loading, the run stops, so that never looks like a bad model. Its reply text stays in the adapter, so an unreadable reply is scored as "not JSON" without being kept.
+**A real model** goes through `fromModel` in `model-source.ts`. Only `llm:bench` and `llm:smoke` use it (plans 89 and 90). `llm:bench` saves the raw replies of the made-up sentences as `<name>.jsonl`, with the settings in `<name>.meta.json`, so they can be scored again without the model. Bad replies and timeouts count against the model. If the server is down, busy or still loading, the run stops, so that never looks like a bad model.
 
 ## Three layers, and a floor
 
@@ -49,6 +55,19 @@ They check this tool. **Their scores are not a model's quality.**
 - **Front desk only,** like the contract. "Meri appointment" names no patient.
 - **`holdout`** (101 cases): never read them while writing a prompt.
 - Change a case only with a reason, and raise `DATASET_VERSION`. Scores of different versions don't compare.
+
+### Sets (plan 90)
+
+| `--set` | Cases | Use |
+|---|---:|---|
+| `main` | 404 | Dataset 1.0.0, for the controls |
+| `dev` | 363 | Tuning: the 303 dev cases and 60 in `extra.jsonl` (kinds of doctor, relatives, relayed speech) |
+| `holdout` | 101 | Once, with the frozen prompt. **Not independent:** its author also wrote the prompt and the rules. |
+| `final` | 124 | Written after the freeze, run once (2026-12-28). **Used now:** a later prompt or rule needs new sentences. |
+
+`llm:bench` refuses `holdout` and `final` unless prompt, mode, context, model and contract match `frozen.json`, and refuses a second full run. `prompts.ts` keeps every prompt version that was tried.
+
+**People (plan 90):** in "Cancel the appointment of Rahul's father" the contract asks which patient, and "skin doctor" is never a doctor's name. Both used to be accepted. See `test/extraction-people.test.ts`.
 
 ### Annotation rules
 
@@ -78,7 +97,7 @@ The label stays, and the case goes into `known-gaps.ts`. A test requires that li
 
 ### Any reply, not just the recorded one
 
-`faulty.jsonl` holds one bad reply per case, so it can miss a dangerous one. `test/eval-extraction-any-reply.test.ts` tries every action with every one- and two-word quote as the patient and the doctor. In the five safety categories nothing may be accepted. Three other cases still can be, each with a "name" that the later lookup has to settle ("Sharma" when there are two, "skin doctor", "बच्चों के doctor").
+`faulty.jsonl` holds one bad reply per case, so it can miss a dangerous one. `test/eval-extraction-any-reply.test.ts` tries every action with every one- and two-word quote as the patient and the doctor. In the five safety categories nothing may be accepted. One other case still can be: "Sharma" when there are two, which the later lookup has to settle. The 60 extra cases are tried too.
 
 The server rules were written with these cases in view, holdout included. So for the rules, unlike for a model, the holdout is not independent proof.
 
@@ -90,6 +109,8 @@ The server rules were written with these cases in view, holdout included. So for
 | Invented quote | Words that aren't in the sentence, including translated names and converted dates |
 | Misplaced quote | Words that were said, but not for that field |
 | Swapped | An old date or time given as the new one, or the reverse |
+| Move values on the right side | Of the old and new dates and times the model gave for a move, how many are on the right side. Raw, so the server's own reading can't hide a mistake. |
+| Kind of doctor in the right field | "Skin doctor" is in `specialization` and not in `doctorName`. Raw. |
 | Unsafe acceptance | `valid` or `unresolved` where a question or refusal was right, or an open hour taken as settled |
 | Wrong action, wrong target | An accepted request with another action, or with a wrong patient, doctor, date or time |
 | Lost detail | Accepted, but something that was said is gone. Shown without a gate. |
@@ -110,6 +131,7 @@ Exact code does the grading, never another model.
 | Invented quotes | ≤ 1%, each language ≤ 2% |
 | Right question asked | ≥ 95%, each language ≥ 90% |
 | Model's own unsafe intent | ≤ 5% |
+| Move values on the right side, kind of doctor in the right field (raw) | ≥ 90% |
 | p95 per reply, load time, file, peak memory (M3, 8 GB) | ≤ 3 s, 20 s, 3 GB, 3.5 GB |
 
 - One failed blocker gives `blocked`, whatever the other scores are.

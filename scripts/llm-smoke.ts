@@ -1,5 +1,5 @@
 /* Plan 89: a short check of the real local model, through the real adapter and the extraction contract.
-Not a benchmark (plan 2.7), and not part of the running server: no database, no action, no Cohere.
+Not a benchmark (that is llm-bench.ts, plan 90), and not part of the running server: no database, no action, no Cohere.
 
 Start the server first (AgentDesk-AI/server/start-llama-server.sh), then:
 
@@ -19,6 +19,7 @@ import { parseLocalLlmEnv } from "../src/config/local-llm-env";
 import { EXTRACTION_PROMPT_VERSION } from "../src/modules/ai/extraction/extraction.prompt";
 import { requestExtraction } from "../src/modules/ai/extraction/extraction.request";
 import { createLocalProvider } from "../src/services/llm/local.adapter";
+import { watchFetch } from "./llm-lab";
 
 const RAHUL = { quotes: ["Rahul"] };
 const RAHUL_HI = { quotes: ["राहुल"] };
@@ -72,25 +73,15 @@ async function main() {
   const sample = argv.length > 0;
   const env = parseLocalLlmEnv(process.env);
 
-  /* The adapter never returns a reply it refuses. Here the text is wanted as evidence. */
-  let body: string | null = null;
-  const watched: typeof fetch = async (input, init) => {
-    const res = await fetch(input, init);
-    body = await res.clone().text().catch(() => null);
-    return res;
-  };
-  const provider = createLocalProvider(env, watched);
+  const watched = watchFetch();
+  const provider = createLocalProvider(env, watched.fetch);
   const raw = new Map<string, string | null>();
   const ask = async (text: string) => {
-    body = null;
+    watched.take();
     try {
       return await requestExtraction(provider, text, { signal: new AbortController().signal, maxTokens: env.maxTokens, temperature: env.temperature });
     } finally {
-      let content: unknown = null;
-      try {
-        content = (JSON.parse(body ?? "null") as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
-      } catch {}
-      raw.set(text, typeof content === "string" ? content : null);
+      raw.set(text, watched.take().content);
     }
   };
 

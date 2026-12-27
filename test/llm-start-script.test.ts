@@ -54,10 +54,16 @@ describe("start-llama-server.sh", { skip: present ? false : "AgentDesk-AI/ is no
     assert.equal(started(), false, "llama-server was never started");
   });
 
+  it("takes a context of 4096 or 2048 and nothing else (exit 2)", () => {
+    for (const LLM_CONTEXT of ["8192", "0", "4096 --host 0.0.0.0", "abc"]) assert.equal(run({ LLM_CONTEXT }).code, 2, LLM_CONTEXT);
+    assert.match(readFileSync(SCRIPT, "utf8"), /CONTEXT="\$\{LLM_CONTEXT:-4096\}"/);
+    assert.equal(started(), false);
+  });
+
   it("starts with fixed, safe settings and an empty environment (checked in the script itself)", () => {
     const code = readFileSync(SCRIPT, "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
     assert.match(code, /exec \/usr\/bin\/env -i HOME=\S+ PATH=\S+ "\$BIN"/);
-    for (const flag of ["--host 127.0.0.1", "--port 8080", "--ctx-size 4096", "--parallel 1", "--cache-ram 0", "--reasoning off", "--cors-origins localhost", "--no-ui", "--no-slots", "--offline", "--log-verbosity 3"]) {
+    for (const flag of ["--host 127.0.0.1", "--port 8080", "--ctx-size \"$CONTEXT\"", "--parallel 1", "--cache-ram 0", "--reasoning off", "--cors-origins localhost", "--no-ui", "--no-slots", "--offline", "--log-verbosity 3"]) {
       assert.ok(code.includes(` ${flag}`), flag);
     }
     const command = code.slice(code.indexOf("exec /usr/bin/env"));
