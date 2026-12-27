@@ -1,0 +1,45 @@
+/* Plan 88: asks a model to extract, once. Not used by the running server.
+
+requestEnvelope (services/llm/turn.ts) isn't used, because it makes a second call to repair a bad reply.
+Here a bad reply is a failure: one message is sent at most once, to one provider. The caller sees an
+LlmError with a code; no text is logged or put in an error.
+
+What is sent: the prompt and the message. No names, records, history or IDs from the clinic. */
+import { LlmError, type LlmProvider, type LlmResult } from "../../../services/llm/provider";
+import { chooseMode } from "../../../services/llm/turn";
+import { MESSAGE_MAX } from "../assistant.normalize";
+import { EXTRACTION_PROMPT, EXTRACTION_PROMPT_VERSION } from "./extraction.prompt";
+import { EXTRACTION } from "./extraction.schema";
+import { validateExtraction, type ExtractionResult } from "./extraction.validate";
+
+export type ExtractionOptions = { signal: AbortSignal; maxTokens: number; temperature: number };
+/* Safe to count and store: never a word of the message or the reply. */
+export type ExtractionMeta = { provider: string; model: string; promptVersion: string; latencyMs: number; inputTokens: number | null; outputTokens: number | null };
+
+/* One call. The JSON that came back is NOT checked yet. */
+export async function requestExtraction(provider: LlmProvider, transcript: string, options: ExtractionOptions): Promise<LlmResult & { turn: { kind: "json" } }> {
+  if (transcript.length > MESSAGE_MAX) throw new LlmError("input_too_long");
+  const { mode, system } = chooseMode(provider, EXTRACTION, EXTRACTION_PROMPT);
+  const result = await provider.complete({ system, messages: [{ role: "user", content: transcript }], mode, ...options });
+  const { turn } = result;
+  if (turn.kind !== "json") throw new LlmError("bad_output");
+  return { ...result, turn };
+}
+
+/* One call, then the strict schema, then the contract. "valid" still isn't permission to act. */
+export async function extract(provider: LlmProvider, transcript: string, today: string, options: ExtractionOptions): Promise<{ result: ExtractionResult; meta: ExtractionMeta }> {
+  const reply = await requestExtraction(provider, transcript, options);
+  const parsed = EXTRACTION.zod.safeParse(reply.turn.value);
+  if (!parsed.success) throw new LlmError("bad_output");
+  return {
+    result: validateExtraction(parsed.data, transcript, today),
+    meta: {
+      provider: reply.provider,
+      model: reply.model,
+      promptVersion: EXTRACTION_PROMPT_VERSION,
+      latencyMs: reply.latencyMs,
+      inputTokens: reply.usage?.inputTokens ?? null,
+      outputTokens: reply.usage?.outputTokens ?? null,
+    },
+  };
+}

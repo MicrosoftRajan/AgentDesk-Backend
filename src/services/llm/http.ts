@@ -13,7 +13,7 @@ export function failWith(provider: string, code: LlmErrorCode): never {
 }
 
 /* Maps an abort to a code: our deadline (TimeoutError) is "timeout"; a caller's cancel is "aborted". */
-function abortCode(error: unknown, signal: AbortSignal): LlmErrorCode | undefined {
+export function abortCode(error: unknown, signal: AbortSignal): LlmErrorCode | undefined {
   const name = (error as Error | undefined)?.name;
   if (name === "TimeoutError") return "timeout";
   if (name === "AbortError" || signal.aborted) {

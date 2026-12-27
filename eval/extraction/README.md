@@ -22,6 +22,8 @@ Reports go to `eval/reports/` (git-ignored) as JSON and Markdown. The command ex
 
 **A recorded reply** is one line: `{"id":"hl-bulk-001","attempts":["<reply text>"]}`. Add a second text if there was a repair, or `null` if nothing came back. `timing` (`{"latencyMs":900,"outputTokens":80}`) is optional. A case without a line counts as no reply.
 
+**A real model** (a later phase) goes through `fromModel` in `model-source.ts`. There is no command for it yet. Bad replies and timeouts count against the model. If the server is down, busy or still loading, the run stops, so that never looks like a bad model. Its reply text stays in the adapter, so an unreadable reply is scored as "not JSON" without being kept.
+
 ## Three layers, and a floor
 
 | Layer | What it shows |

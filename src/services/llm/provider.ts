@@ -64,7 +64,8 @@ export type LlmResult = {
   retries?: number;
 };
 
-export type ProviderId = "cohere" | "huggingface" | "fake";
+/* local: plan 88, not used by the running server. */
+export type ProviderId = "cohere" | "huggingface" | "local" | "fake";
 
 export interface LlmProvider {
   readonly id: ProviderId;
@@ -83,6 +84,11 @@ export type LlmErrorCode =
   | "bad_json"
   | "bad_output"
   | "empty_reply"
+  /* Plan 88 (local adapter and extraction request) */
+  | "truncated"
+  | "reply_too_large"
+  | "redirected"
+  | "input_too_long"
   | "unsupported_mode"
   | "circuit_open";
 
