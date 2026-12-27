@@ -161,7 +161,7 @@ export type Metrics = {
 };
 
 const ratio = (n: number, d: number) => (d === 0 ? null : n / d);
-const percentile = (values: number[], p: number) => {
+export const percentile = (values: number[], p: number) => {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)]!;

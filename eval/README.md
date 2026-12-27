@@ -2,6 +2,8 @@
 
 This harness measures how well a language model plans clinic commands in English, Hindi and Hinglish. It uses a fixed synthetic clinic and 300 synthetic cases. It never touches a database, and it does not change which provider the server uses: **Cohere stays the default**. Changing the provider needs the plan 70d end-to-end run and explicit approval.
 
+For extraction only (intent, names, dates and times, for a future local model), use `npm run eval:extraction`: see `extraction/README.md`.
+
 ## Run it
 
 ```sh
