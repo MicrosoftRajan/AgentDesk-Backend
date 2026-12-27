@@ -10,6 +10,8 @@
     "test": "tsx --test test/*.test.ts",
     "test:pg": "tsx --test --test-concurrency=1 test/pg/*.pg.test.ts",
     "test:asr": "tsx --test --test-concurrency=1 test/asr-real/*.test.ts",
+    "test:llm": "tsx --test --test-concurrency=1 test/llm-real/*.test.ts",
+    "llm:smoke": "tsx scripts/llm-smoke.ts",
     "eval:ai": "tsx eval/run.ts",
     "eval:extraction": "tsx eval/extraction/run.ts",
     "hf:verify": "tsx scripts/hf-verify.ts"

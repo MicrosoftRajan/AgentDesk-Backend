@@ -29,7 +29,7 @@ export function parseLocalLlmEnv(source: Source): LocalLlmEnv {
   };
 
   const baseUrl = read("LOCAL_LLM_URL");
-  if (baseUrl === undefined) issues.push("LOCAL_LLM_URL is required, e.g. http://127.0.0.1:8091");
+  if (baseUrl === undefined) issues.push("LOCAL_LLM_URL is required, e.g. http://127.0.0.1:8080");
   else {
     const problem = localUrlProblem(baseUrl);
     if (problem) issues.push(problem);
