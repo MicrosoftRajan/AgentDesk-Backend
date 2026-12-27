@@ -80,7 +80,7 @@ describe("boundaries (plan 84)", () => {
     for (const file of readdirSync(dir)) {
       const code = readFileSync(join(dir, file), "utf8");
       const values = [...code.matchAll(/^import (?!type)[^;]*from "([^"]+)"/gm)].map((m) => m[1]!);
-      for (const from of values) assert.ok(["zod", "../assistant.envelope", "../assistant.move", "../assistant.normalize", "../tools/names", "./extraction.evidence"].includes(from), `${file}: ${from}`);
+      for (const from of values) assert.ok(["zod", "../assistant.envelope", "../assistant.move", "../assistant.normalize", "../tools/names", "./extraction.evidence", "./extraction.intent"].includes(from), `${file}: ${from}`);
       assert.ok(!/console\.|process\.|fetch\(|eval\(/.test(code), file);
     }
   });
