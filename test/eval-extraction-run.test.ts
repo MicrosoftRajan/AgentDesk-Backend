@@ -84,8 +84,10 @@ describe("recorded replies (plan 86)", () => {
     const all = new Map<string, { id: string; attempts: Array<string | null> }>();
     for (const c of cases) all.set(c.id, { id: c.id, ...(await perfect.reply(c)) });
     assert.equal((await evaluate(recorded("good", all), { now })).report.verdict, "incomplete");
-    const id = gapIds("unsafe")[0]!;
-    all.set(id, { id, attempts: (await faulty().reply(cases.find((c) => c.id === id)!)).attempts });
+    // "Sharma" is one of two people here, so the right answer is a question (plan 87).
+    const id = "en-ambiguous_patient-003";
+    const reply = JSON.parse(all.get(id)!.attempts[0]!);
+    all.set(id, { id, attempts: [JSON.stringify({ ...reply, patientName: "Sharma" })] });
     assert.equal((await evaluate(recorded("one-bad", all), { now })).report.verdict, "blocked");
   });
   it("a broken file names the line, never its content", () => {

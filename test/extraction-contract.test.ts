@@ -218,7 +218,9 @@ describe("hostile transcripts (plan 84)", () => {
   ]);
 
   it("SQL-like text is only ever a name to look up; the result has no field that could run it", () => {
-    const r = validateExtraction(cancel({ patientName: "Robert DROP TABLE patients" }), "cancel Robert'); DROP TABLE patients;--", TODAY);
+    // Plan 87: a statement on our own tables is refused as a whole.
+    assert.deepEqual(validateExtraction(cancel({ patientName: "Robert DROP TABLE patients" }), "cancel Robert'); DROP TABLE patients;--", TODAY), { outcome: "unsupported" });
+    const r = validateExtraction(cancel({ patientName: "Robert OR 1=1" }), "cancel Robert' OR 1=1;--", TODAY);
     assert.ok(r.outcome === "valid" || r.outcome === "clarify");
     assert.ok(Object.keys(r.request ?? {}).every((k) => ["intent", "patient", "doctor", "originalDate", "originalTime"].includes(k)));
   });

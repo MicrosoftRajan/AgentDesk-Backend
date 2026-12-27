@@ -2,7 +2,7 @@
 what to ask. Pure and deterministic: no database, no provider, no logging. "valid" is not permission
 to act: record lookup, the draft and a person's confirmation still follow.
 
-- The action must be asked for in the transcript, for one visit (extraction.intent.ts, plan 85).
+- The action must be asked for in the transcript, for one visit (extraction.intent.ts, plans 85 and 87).
 - Names must be found in the transcript (extraction.evidence.ts).
 - Dates and times are read by the server from the whole transcript, with the same readers as the
   assistant. The model's quote can agree or raise a doubt, never supply a value. Reading only its quote
@@ -13,7 +13,7 @@ import { readMove } from "../assistant.move";
 import { AM_WORDS, findDates, findTimes, nfc, parseDate, parseTime, PM_WORDS, timeOptions, type DateHint, type Span } from "../assistant.normalize";
 import type { ReplyTemplateKey } from "../reply-descriptor";
 import { checkName, cleanText, findQuote, overlaps, type Evidence, type NameField } from "./extraction.evidence";
-import { asksForMany, readAction, type Action } from "./extraction.intent";
+import { asksForMany, asksForOther, readAction, type Action } from "./extraction.intent";
 import type { RawExtraction } from "./extraction.schema";
 
 export type DateField = { date: string; evidence: Evidence };
@@ -155,7 +155,7 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
   const plain = cleanText(transcript);
   const askIntent = (reason: Reason): ExtractionResult => ({ outcome: "clarify", request: null, issues: [{ field: "intent", reason }], dropped: [] });
   if (raw.intent === "UNCLEAR") return askIntent("missing");
-  if (asksForMany(plain)) return { outcome: "unsupported" };
+  if (asksForMany(plain) || asksForOther(plain)) return { outcome: "unsupported" };
   const action = readAction(plain);
   if ("problem" in action) return askIntent(action.problem);
   if (action.asked !== raw.intent) return askIntent("conflict");

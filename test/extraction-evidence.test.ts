@@ -37,6 +37,14 @@ describe("evidence (plan 84)", () => {
     ["Das ko das baje book karo", "Das", "patient", "das"],
     ["Sharma ji ko Dr Sharma ke saath", "Sharma", "doctor", "sharma"],
     ["Rahul ji ki appointment", "Rahul ji", "patient", "rahul"],
+    // Plan 87: not a correction, and not a list
+    ["Neha ki nahi, Meena ki appointment cancel karo", "Meena", "patient", "meena"],
+    ["Book Neha with Dr Rao, sorry, Dr Iyer", "Dr Iyer", "doctor", "iyer"],
+    ["Rahul nahi aa raha, uski appointment cancel karo", "Rahul", "patient", "rahul"],
+    ["Rahul ko nahi aana, appointment cancel karo", "Rahul", "patient", "rahul"],
+    ["Book Rahul tomorrow or Friday", "Rahul", "patient", "rahul"],
+    ["Cancel Rahul, sorry for the trouble", "Rahul", "patient", "rahul"],
+    ["Rahul Verma ki appointment aur bill", "Rahul Verma", "patient", "rahul verma"],
   ];
   for (const [transcript, quote, role, expected] of accepted) it(`${JSON.stringify(quote)} in ${JSON.stringify(transcript)} → accepted`, () => assert.equal(name(transcript, quote, role), expected));
 
@@ -68,6 +76,22 @@ describe("evidence (plan 84)", () => {
     ["Rahul aur Priya ko book karo", "Rahul", "patient", "ambiguous"],
     ["Dr Sharma ya Dr Verma ke saath", "Dr Verma", "doctor", "ambiguous"],
     ["Dr Sharma or Dr Verma", "Dr Sharma", "doctor", "ambiguous"],
+    // Plan 87: one of a list, corrected away, or an ordinary word
+    ["राहुल, अमित और नेहा को बुक करो", "राहुल", "patient", "ambiguous"],
+    ["Rahul, Amit, Priya aur Neha ko book karo", "Rahul", "patient", "ambiguous"],
+    ["Neha ki nahi, Meena ki appointment cancel karo", "Neha", "patient", "ambiguous"],
+    ["नेहा की नहीं, मीना की अपॉइंटमेंट रद्द करो", "नेहा", "patient", "ambiguous"],
+    ["Neha nahi, Meena ki appointment cancel karo", "Neha", "patient", "ambiguous"],
+    ["Cancel the visit of Meena, not Neha", "Neha", "patient", "ambiguous"],
+    ["Cancel Neha, sorry, Meena ki appointment", "Neha", "patient", "ambiguous"],
+    ["Book Neha with Dr Rao, sorry, Dr Iyer", "Dr Rao", "doctor", "ambiguous"],
+    ["Neha ko Dr Rao nahi, Dr Iyer ke saath book karo", "Dr Rao", "doctor", "ambiguous"],
+    ["कल सुबह 10 बजे बुक करो", "सुबह", "patient", "not_a_name"],
+    ["kal shaam 4 baje book karo", "shaam", "patient", "not_a_name"],
+    ["Book either Priya or Preeti", "either", "patient", "not_a_name"],
+    ["kisi bhi doctor ke saath book karo", "kisi bhi", "doctor", "not_a_name"],
+    ["Us patient ki appointment cancel karo", "Us", "patient", "not_a_name"],
+    ["इनको Dr Sharma के साथ book करो", "इनको", "patient", "not_a_name"],
   ];
   for (const [transcript, quote, role, problem] of refused) it(`${JSON.stringify(quote)} as ${role} in ${JSON.stringify(transcript)} → ${problem}`, () => assert.equal(name(transcript, quote, role), `(${problem})`));
 });

@@ -72,7 +72,13 @@ For an unclear or refused sentence, both a question and a refusal are accepted, 
 
 The label stays, and the case goes into `known-gaps.ts`. A test requires that list to match exactly.
 - **asks** (25): with a perfect reply the contract asks a needless or different question. Safe.
-- **unsafe** (10): if the model wrongly picks an action, the contract accepts it. Nothing in production uses the contract yet. **Fix these before it is connected.**
+- **unsafe** (0): if the model wrongly picks an action, the contract accepts it. Plan 87 fixed the ten found in plan 86. A new one must be fixed before the contract is connected.
+
+### Any reply, not just the recorded one
+
+`faulty.jsonl` holds one bad reply per case, so it can miss a dangerous one. `test/eval-extraction-any-reply.test.ts` tries every action with every one- and two-word quote as the patient and the doctor. In the five safety categories nothing may be accepted. Three other cases still can be, each with a "name" that the later lookup has to settle ("Sharma" when there are two, "skin doctor", "बच्चों के doctor").
+
+The server rules were written with these cases in view, holdout included. So for the rules, unlike for a model, the holdout is not independent proof.
 
 ## Metrics
 
