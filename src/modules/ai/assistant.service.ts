@@ -27,6 +27,7 @@ import { ENVELOPE, type Envelope } from "./assistant.envelope";
 import { actionFor, intentFor, isFrontDesk, MAX_ROUNDS, outcomeFor, stepFor } from "./assistant.decision";
 import { issueDraftToken } from "./assistant.draft-token";
 import { applyChoice, applyProposal, settle, type FlowContext } from "./assistant.flow";
+import { namesBoth, readMove, type Move } from "./assistant.move";
 import { normalizeMessage, timeOptions, type Language } from "./assistant.normalize";
 import { plannerSystemPrompt } from "./assistant.prompts";
 import { fixedReply, renderReply, type RenderedReply } from "./assistant.replies";
@@ -35,7 +36,7 @@ import type { ConversationRecord, ConversationsRepository, RequestMetricsValue }
 import type { ReplyDescriptor } from "./reply-descriptor";
 import type { ClinicReader } from "./tools/clinic";
 import { assignHandle, resolveHandle } from "./tools/handles";
-import { isReadTool, runReadTool, ToolNotFound } from "./tools/registry";
+import { isReadTool, resolveDate, runReadTool, ToolNotFound } from "./tools/registry";
 import type { ToolName } from "./tools/specs";
 
 export type Caller = { userId: string; role: UserRole };
@@ -161,13 +162,14 @@ export function createAssistantService(deps: AssistantDeps) {
   async function runModel(
     ctx: FlowContext,
     text: string,
-    message: { medical: boolean; languageKnown: boolean; date: string | null; times: string[] },
+    message: { medical: boolean; languageKnown: boolean; date: string | null; times: string[]; move: Move },
     previousIntent: ConversationRecord["intent"],
     metrics: Metrics,
     signal: AbortSignal,
   ): Promise<ReplyDescriptor | null> {
     const medical = message.medical;
-    const read = message;
+    // Plan 83: with a current and a new date in the message, neither is passed on as "the" date.
+    const read = namesBoth(message.move) ? { date: null, times: [] } : message;
     const provider = deps.provider!;
     const today = ctx.today;
     const system = plannerSystemPrompt({ role: ctx.role, today, weekday: WEEKDAY_NAMES[new Date(`${today}T00:00:00Z`).getUTCDay()]!, timeZone: deps.timeZone });
@@ -192,6 +194,7 @@ export function createAssistantService(deps: AssistantDeps) {
           ctx.state.draft = undefined;
         }
         ctx.intent = intent;
+        ctx.move = intent === "RESCHEDULE_APPOINTMENT" ? message.move : undefined;
       }
       const action = actionFor(env, { role: ctx.role, state: ctx.state, medical });
       messages.push({ role: "assistant", content: JSON.stringify(env) });
@@ -211,6 +214,7 @@ export function createAssistantService(deps: AssistantDeps) {
       if (action.type === "fill") {
         applyProposal(ctx, action.args);
         ctx.intent = action.name === "propose_booking" ? "BOOK_APPOINTMENT" : action.name === "propose_reschedule" ? "RESCHEDULE_APPOINTMENT" : "CANCEL_APPOINTMENT";
+        ctx.move = ctx.intent === "RESCHEDULE_APPOINTMENT" ? message.move : undefined;
         return null;
       }
       // A read tool.
@@ -469,7 +473,7 @@ export function createAssistantService(deps: AssistantDeps) {
 
       let descriptor: ReplyDescriptor | null;
       try {
-        descriptor = await runModel(ctx, text, { medical: message.medical, languageKnown: message.language !== null, date, times }, conversation.intent, metrics, signal);
+        descriptor = await runModel(ctx, text, { medical: message.medical, languageKnown: message.language !== null, date, times, move: readMove(message.plain, today) }, conversation.intent, metrics, signal);
       } catch (error) {
         if (error instanceof ToolFailed) return { descriptor: fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }), ctx };
         if (isLlmError(error)) {
@@ -481,9 +485,12 @@ export function createAssistantService(deps: AssistantDeps) {
       if (descriptor) return { descriptor, ctx };
 
       // The entities from this message, after any reset for a new task.
-      ctx.timeOptions = times;
-      if (message.time?.kind === "time") state.entities.time = message.time.time;
-      if (date && message.date?.kind === "date") state.entities.date = date;
+      if (ctx.move?.marked) rememberMove(ctx, ctx.move);
+      else {
+        ctx.timeOptions = times;
+        if (message.time?.kind === "time") state.entities.time = message.time.time;
+        if (date && message.date?.kind === "date") state.entities.date = date;
+      }
       if (ctx.intent === null) return { descriptor: fixedReply(message.help ? "answer.help" : "question.rephrase", ctx.language), ctx };
       return { descriptor: await settle(ctx), ctx };
     } catch (error) {
@@ -493,6 +500,19 @@ export function createAssistantService(deps: AssistantDeps) {
       return { descriptor: fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }), ctx };
     }
   }
+}
+
+/* Plan 83: only the new date and time are remembered for a move. A slot chosen or proposed for any
+other date or time is dropped, so a draft can't carry the visit's current one. */
+function rememberMove(ctx: FlowContext, move: Move) {
+  const e = ctx.state.entities;
+  ctx.timeOptions = timeOptions(move.target.time);
+  if (move.target.time?.kind === "time") e.time = move.target.time.time;
+  const when = resolveDate(ctx, {}, false);
+  e.date = when && "date" in when ? when.date : undefined;
+  const slot = resolveHandle(ctx.state, e.slot, "slot");
+  const fits = slot && slot.date === e.date && (ctx.timeOptions.length === 0 || ctx.timeOptions.includes(slot.startTime));
+  if (slot && !fits) e.slot = undefined;
 }
 
 type Metrics = {

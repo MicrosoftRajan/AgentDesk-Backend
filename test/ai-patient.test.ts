@@ -252,6 +252,19 @@ describe("patient assistant API (plan 70g step 1)", () => {
     });
   });
 
+  it("a patient moves their own visit by its current date; only their own visits are read (plan 83)", async () => {
+    h = await startApp();
+    h.provider.push(tool("list_appointments", { upcomingOnly: true }, "RESCHEDULE_APPOINTMENT"), env({ type: "answer" }, "RESCHEDULE_APPOINTMENT"));
+    const c = await h.call("POST", "/conversations", { token: t.patient, body: { surface: "patient" } });
+    const r = await h.call("POST", `/conversations/${c.json.data.id}/messages`, { token: t.patient, body: { clientMessageId: randomUUID(), version: 0, text: "kal wali appointment Monday ko shaam chaar baje kar do" } });
+    assert.equal(r.json.data.reply.kind, "draft", r.text);
+    assert.equal(r.json.data.reply.draft.appointmentId, IDS.ashaRao);
+    assert.equal(r.json.data.reply.draft.date, "2026-11-30");
+    assert.equal(r.json.data.reply.draft.startTime, "16:00");
+    assert.equal(r.json.data.reply.draft.draftToken, undefined);
+    assert.ok(!h.reader.calls.includes("searchPatients"));
+  });
+
   describe("POST /conversations/:id/committed", () => {
     it("a matching booking: answer.committed from the saved record, then idle; a repeat is 409 stale", async () => {
       h = await startApp();

@@ -406,4 +406,156 @@ describe("staff assistant API (plan 70d-1)", () => {
       assert.equal((await h.call("GET", `/conversations/${c.id}`, { token: t.reception })).status, 404);
     });
   });
+
+  describe("moving a visit (plan 83)", () => {
+    const MONDAY = "2026-11-30";
+    const TUESDAY = "2026-12-01";
+    const THURSDAY = "2026-12-03";
+    const visit = (n: number, date: string, startTime: string) => ({
+      id: `3e000000-0000-4000-8000-00000000000${n}`, date, startTime, status: "scheduled" as const, doctorId: IDS.rao, doctorName: "Anita Rao", patientId: IDS.asha, patientName: "Asha Verma", rescheduledFrom: null,
+    });
+    const readerWith = (...rows: ReturnType<typeof visit>[]) => {
+      const reader = new FakeClinicReader();
+      reader.appointmentRows = rows;
+      return reader;
+    };
+    const move = (name: string, args: Record<string, unknown>) => tool(name, args, "RESCHEDULE_APPOINTMENT");
+    const done = () => env({ type: "answer" }, "RESCHEDULE_APPOINTMENT");
+    const FIND = () => [move("find_patient", { query: "Asha" }), move("list_appointments", { patient: "P1" })];
+    const say = async (reader: FakeClinicReader, text: string, steps: Step[]) => {
+      h = await startApp({ reader, steps });
+      const c = await h.start(t.reception);
+      const r = await h.say(t.reception, c.id, c.version, text);
+      assert.equal(r.status, 200, r.text);
+      return { id: c.id, reply: r.json.data.reply as Json };
+    };
+
+    for (const text of [
+      "Asha ki Tuesday ki 10 baje wali appointment Thursday ko 4 baje kar do",
+      "Move Asha's visit from Tuesday 10 am to Thursday 4 pm",
+      "आशा की मंगलवार की दस बजे वाली अपॉइंटमेंट गुरुवार को चार बजे कर दो",
+    ]) {
+      it(`${text}: the right visit and the new date, even when the model sends the old one`, async () => {
+        const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
+        const { reply } = await say(reader, text, [...FIND(), move("check_free_times", { doctor: "D1", date: TUESDAY, dateHint: "tuesday" }), done()]);
+        assert.equal(reply.kind, "draft", JSON.stringify(reply));
+        assert.equal(reply.draft.appointmentId, visit(2, TUESDAY, "10:00").id);
+        assert.equal(reply.draft.date, THURSDAY);
+        assert.equal(reply.draft.startTime, "16:00");
+        // The hint names no date, because the message has two.
+        assert.ok(JSON.stringify(h.provider.requests[0]).includes("the server read: no date or time."));
+      });
+    }
+
+    it("only the current date: asks for the new one, and never offers today or the old date", async () => {
+      const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
+      const { id, reply } = await say(reader, "Move Asha's Monday visit", [...FIND(), move("check_free_times", { doctor: "D1", date: MONDAY }), done()]);
+      assert.equal(reply.kind, "question");
+      assert.equal(reply.message, "Which date?");
+      assert.ok(!reader.calls.includes("freeSlots"));
+      // The visit is remembered, so the next message only needs the new date.
+      h.provider.push(done());
+      const next = await h.say(t.reception, id, 1, "Thursday 4 pm");
+      assert.equal(next.json.data.reply.kind, "draft", next.text);
+      assert.equal(next.json.data.reply.draft.appointmentId, visit(1, MONDAY, "10:00").id);
+      assert.equal(next.json.data.reply.draft.date, THURSDAY);
+    });
+
+    it("the new date first, then which visit: the new date is kept", async () => {
+      const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
+      const { id, reply } = await say(reader, "Move Asha's visit to Thursday 4 pm", [...FIND(), done()]);
+      assert.equal(reply.choices.length, 2);
+      h.provider.push(move("list_appointments", { patient: "P1" }), done());
+      const next = await h.say(t.reception, id, 1, "Monday wali");
+      assert.equal(next.json.data.reply.kind, "draft", next.text);
+      assert.equal(next.json.data.reply.draft.appointmentId, visit(1, MONDAY, "10:00").id);
+      assert.equal(next.json.data.reply.draft.date, THURSDAY);
+      assert.equal(next.json.data.reply.draft.startTime, "16:00");
+    });
+
+    it("two possible new dates: asks, whatever the model proposes", async () => {
+      const reader = readerWith(visit(1, MONDAY, "10:00"));
+      const { reply } = await say(reader, "Asha ki appointment Tuesday ya Thursday ko kar do", [...FIND(), move("check_free_times", { doctor: "D1", dateHint: "tuesday" }), done()]);
+      assert.equal(reply.message, "Kaunsi date?");
+      assert.ok(!reader.calls.includes("freeSlots"));
+    });
+
+    it("a new date that has passed is asked again, not moved to next year", async () => {
+      const { reply } = await say(readerWith(visit(1, MONDAY, "10:00")), "Move Asha's Monday visit to 20 November", [...FIND(), done()]);
+      assert.equal(reply.kind, "question");
+      assert.match(reply.message, /outside the booking window/);
+    });
+
+    it("the current time is not reused as the new time", async () => {
+      const { reply } = await say(readerWith(visit(1, MONDAY, "16:00")), "Move Asha's 4 pm visit to Thursday", [...FIND(), done()]);
+      assert.equal(reply.kind, "question");
+      assert.equal(reply.choices.length, 4);
+    });
+
+    it("two visits on the current date: asks which one", async () => {
+      const reader = readerWith(visit(1, MONDAY, "09:00"), visit(2, MONDAY, "10:00"), visit(3, TUESDAY, "10:00"));
+      const { reply } = await say(reader, "Move Asha's Monday visit to Thursday 4 pm", [...FIND(), done()]);
+      assert.equal(reply.kind, "question");
+      assert.deepEqual(reply.choices.length, 2);
+    });
+
+    it("a visit already on the new date is not mistaken for the one to move", async () => {
+      const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, THURSDAY, "10:00"));
+      const { reply } = await say(reader, "Move Asha's visit to Thursday 4 pm", [...FIND(), done()]);
+      assert.equal(reply.kind, "question");
+      assert.equal(reply.choices.length, 2);
+    });
+
+    it("a proposed slot on the old date never reaches the draft", async () => {
+      const reader = readerWith(visit(1, MONDAY, "10:00"));
+      h = await startApp({ reader, steps: [...FIND(), move("check_free_times", { doctor: "D1" }), done()] });
+      const c = await h.start(t.reception);
+      const first = await h.say(t.reception, c.id, 0, "Move Asha's visit to Tuesday");
+      const slot = first.json.data.reply.choices[0].handle; // a free time on Tuesday
+      h.provider.push(move("propose_reschedule", { appointment: "A1", slot }));
+      const next = await h.say(t.reception, c.id, 1, "sorry, from Monday to Thursday 4 pm");
+      assert.equal(next.json.data.reply.kind, "draft", next.text);
+      assert.equal(next.json.data.reply.draft.date, THURSDAY);
+      assert.equal(next.json.data.reply.draft.startTime, "16:00");
+    });
+
+    it("booking and cancelling still read one date, as before", async () => {
+      const booking = await say(new FakeClinicReader(), "Book Asha with Dr Rao Monday or Tuesday at 4 pm", BOOK_SCRIPT());
+      assert.equal(booking.reply.kind, "draft");
+      assert.equal(booking.reply.draft.date, MONDAY);
+      await h.close();
+      const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
+      const cancelling = await say(reader, "Asha ki Monday wali appointment cancel karo", [
+        tool("find_patient", { query: "Asha" }, "CANCEL_APPOINTMENT"), tool("list_appointments", { patient: "P1" }, "CANCEL_APPOINTMENT"), env({ type: "answer" }, "CANCEL_APPOINTMENT"),
+      ]);
+      assert.equal(cancelling.reply.kind, "draft");
+      assert.equal(cancelling.reply.draft.appointmentId, visit(1, MONDAY, "10:00").id);
+    });
+
+    it("nothing from the message is logged", async () => {
+      const { reply } = await say(readerWith(visit(1, MONDAY, "10:00")), "Move Asha's Monday visit to Thursday 4 pm", [...FIND(), done()]);
+      assert.equal(reply.kind, "draft");
+      for (const word of ["Asha", "Monday", "Thursday", "4 pm", MONDAY, THURSDAY]) assert.ok(!h.logs.join("").includes(word), word);
+    });
+  });
+
+  it("a doctor named in Hindi is found, and number words give the time (plan 83)", async () => {
+    h = await startApp({ steps: [tool("find_patient", { query: "Asha" }), tool("search_doctors", { name: "डॉक्टर राव" }), env({ type: "answer" })] });
+    const c = await h.start(t.reception);
+    const r = await h.say(t.reception, c.id, 0, "आशा को कल डॉक्टर राव के साथ शाम चार बजे बुक करो");
+    assert.equal(r.json.data.reply.kind, "draft", r.text);
+    assert.equal(r.json.data.reply.draft.doctor.id, IDS.rao);
+    assert.equal(r.json.data.reply.draft.date, TOMORROW);
+    assert.equal(r.json.data.reply.draft.startTime, "16:00");
+  });
+
+  it("two doctors with the same name in different scripts: always a choice (plan 83)", async () => {
+    const reader = new FakeClinicReader();
+    reader.doctorRows = [{ ...reader.doctorRows[0]!, fullName: "Dr. Sharma" }, { ...reader.doctorRows[1]!, fullName: "डॉ. शर्मा" }];
+    h = await startApp({ reader, steps: [tool("find_patient", { query: "Asha" }), tool("search_doctors", { name: "Sharma" }), env({ type: "answer" })] });
+    const c = await h.start(t.reception);
+    const r = await h.say(t.reception, c.id, 0, "Asha ko kal Dr Sharma ke saath 4 baje book karo");
+    assert.equal(r.json.data.reply.kind, "question", r.text);
+    assert.equal(r.json.data.reply.choices.length, 2);
+  });
 });

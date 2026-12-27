@@ -10,6 +10,9 @@ reference from now on. Pure and deterministic; the text is never logged or store
   contains a past date, and the server shows the resolved date in every question and draft.
 - times: "4pm", "शाम 4 बजे" and "16:00" are definite; "4 baje" is ambiguous (both readings kept for
   this turn only, and matched against real free slots).
+- number words (plan 83): one to twelve in English, Hinglish and Hindi, read only as a clock time
+  next to a time word ("chaar baje", "saadhe teen baje"). The message itself is never rewritten, so a
+  name such as "Dr Das" stays a name. Anything unclear gives no time, and the flow asks.
 - medical: words that mark a medical question, used only to pick the refusal wording. */
 
 import { addDays, weekdayOf } from "../../utils/clinic-time";
@@ -88,13 +91,58 @@ const MONTH_WORDS: readonly (readonly string[])[] = [
   ["dec", "december", "दिसंबर", "दिसम्बर"],
 ];
 
-const AM_WORDS: WordList = { latin: ["am", "a.m", "morning", "subah", "subha"], devanagari: ["सुबह"] };
-const PM_WORDS: WordList = {
+export const AM_WORDS: WordList = { latin: ["am", "a.m", "morning", "subah", "subha"], devanagari: ["सुबह"] };
+export const PM_WORDS: WordList = {
   latin: ["pm", "p.m", "afternoon", "evening", "night", "dopahar", "dopehar", "shaam", "sham", "raat"],
   devanagari: ["दोपहर", "शाम", "रात"],
 };
 const OCLOCK_WORDS = ["baje", "o'clock", "oclock", "बजे"];
 const HALF_PAST_WORDS = ["saadhe", "sadhe", "saade", "साढ़े"];
+
+/* Plan 83. The only number words that are read; everything else stays unread. "sat" is also Saturday, so
+it counts as seven only directly before "baje". */
+const NUMBER_WORDS: ReadonlyMap<string, number> = new Map(
+  (
+    [
+      [1, ["one", "ek", "एक"]],
+      [2, ["two", "do", "दो"]],
+      [3, ["three", "teen", "tin", "तीन"]],
+      [4, ["four", "chaar", "char", "चार"]],
+      [5, ["five", "paanch", "panch", "pach", "पाँच", "पांच", "पाच"]],
+      [6, ["six", "chhe", "chhah", "chah", "che", "छह", "छः", "छ:", "छे"]],
+      [7, ["seven", "saat", "sat", "सात"]],
+      [8, ["eight", "aath", "ath", "आठ"]],
+      [9, ["nine", "nau", "नौ"]],
+      [10, ["ten", "das", "dus", "दस"]],
+      [11, ["eleven", "gyarah", "gyaarah", "ग्यारह"]],
+      [12, ["twelve", "barah", "baarah", "बारह"]],
+    ] as const
+  ).flatMap(([n, words]) => words.map((w) => [nfc(w), n] as const)),
+);
+
+type Quarter = "sava" | "saadhe" | "paune";
+const QUARTER_WORDS: ReadonlyMap<string, Quarter> = new Map([
+  ...["sava", "sawa", "सवा"].map((w) => [nfc(w), "sava"] as const),
+  ...[...HALF_PAST_WORDS, "साढे"].map((w) => [nfc(w), "saadhe"] as const),
+  ...["paune", "पौने"].map((w) => [nfc(w), "paune"] as const),
+]);
+
+const setOf = (...words: string[]): ReadonlySet<string> => new Set(words.map(nfc));
+/* A number word straight after one of these is part of something this reader doesn't support. */
+const UNSUPPORTED_BEFORE = setOf(
+  "twenty", "thirty", "forty", "fifty", "bees", "tees", "chalis", "chaalis", "pachas", "pachaas", "बीस", "तीस", "चालीस", "पचास",
+  "past", "half", "quarter", "dedh", "dhai", "डेढ़", "ढाई",
+);
+/* "teen baje pandrah minute": the hour alone would be wrong. */
+const MINUTES_AFTER = setOf("fifteen", "twenty", "thirty", "forty", "fifty", "pandrah", "bees", "tees", "chalis", "chaalis", "pachas", "pachaas", "पंद्रह", "पन्द्रह", "बीस", "तीस", "चालीस", "पचास");
+/* A length or an amount, not a time. */
+const UNIT_WORDS = setOf(
+  "ghanta", "ghante", "hour", "hours", "minute", "minutes", "min", "mins", "din", "day", "days", "hafte", "mahine", "saal", "sau", "hazaar", "hazar", "lakh", "rupaye", "rs",
+  "घंटा", "घंटे", "घण्टे", "मिनट", "दिन", "हफ्ते", "महीने", "साल", "सौ", "हज़ार", "हजार", "लाख", "रुपये",
+);
+const BETWEEN_NUMBERS = setOf("to", "or", "ya", "se", "या", "से");
+const TITLE_WORDS = setOf("dr", "doctor", "doc", "डॉ", "डॉक्टर", "डाक्टर");
+const DO_IT = setOf("kar", "kara", "karwa", "कर", "करा", "करवा"); // "kar do" is "do it", not two
 
 /* Only used to choose between the two refusal wordings, never to refuse on its own. */
 const MEDICAL_WORDS: WordList = {
@@ -178,6 +226,29 @@ function written(y: number, m: number, d: number, today: string): DateHint {
   return date < today ? { kind: "past", date } : { kind: "date", date };
 }
 
+const OCLOCK = OCLOCK_WORDS.map(nfc).join("|");
+const SAT_OCLOCK_RE = new RegExp(`(^| )sat(?= (?:${OCLOCK})(?: |$))`, "g");
+
+/* Every date in the message, in reading order (plan 83). Each span is read by parseDate. */
+const DAY_WORDS = [DAY_AFTER_WORDS, TOMORROW_WORDS, TODAY_WORDS, ...WEEKDAY_WORDS]
+  .flatMap((w) => [...(w.latin ?? []), ...(w.devanagari ?? [])])
+  .map(nfc)
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+const ANY_DATE_RE = new RegExp(
+  "(?<=^| )(?:" +
+    [
+      "\\d{4}-\\d{1,2}-\\d{1,2}",
+      "\\d{1,2}\\/\\d{1,2}(?:\\/(?:\\d{4}|\\d{2}))?",
+      `\\d{1,2}(?:st|nd|rd|th)? (?:of )?(?:${MONTH_ALTERNATION})(?: \\d{4})?`,
+      `(?:${MONTH_ALTERNATION}) \\d{1,2}(?:st|nd|rd|th)?(?: \\d{4})?`,
+      `(?!sat (?:${OCLOCK})(?: |$))(?:${DAY_WORDS})`,
+    ].join("|") +
+    ")(?= |$)",
+  "g",
+);
+export const findDates = (plain: string): Span[] => [...plain.matchAll(ANY_DATE_RE)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+
 /* The date in a message (or in a model's dateHint), relative to the clinic's today. */
 export function parseDate(plain: string, today: string): DateHint | null {
   const year = Number(today.slice(0, 4));
@@ -200,7 +271,9 @@ export function parseDate(plain: string, today: string): DateHint | null {
   if (hasAny(plain, TODAY_WORDS)) return { kind: "date", date: today };
 
   // A weekday means its next occurrence after today ("Monday" said on a Monday is next week).
-  const day = WEEKDAY_WORDS.findIndex((w) => hasAny(plain, w));
+  // "sat baje" is seven o'clock, not Saturday.
+  const days = plain.replace(SAT_OCLOCK_RE, "$1saat");
+  const day = WEEKDAY_WORDS.findIndex((w) => hasAny(days, w));
   if (day >= 0) {
     const ahead = (day - weekdayOf(today) + 7) % 7 || 7;
     return { kind: "date", date: addDays(today, ahead) };
@@ -231,11 +304,86 @@ function meridiemWord(plain: string): "am" | "pm" | null {
   return null;
 }
 
-const OCLOCK = OCLOCK_WORDS.map(nfc).join("|");
 const HALF = HALF_PAST_WORDS.map(nfc).join("|");
+const QUARTER = [...QUARTER_WORDS.keys()].join("|");
+const SAVA_PAUNE = [...QUARTER_WORDS].flatMap(([w, q]) => (q === "saadhe" ? [] : [w])).join("|");
+const SAVA_PAUNE_RE = new RegExp(`(?:^| )(${SAVA_PAUNE}) (\\d{1,2}) ?(${OCLOCK}|am|pm|a\\.m|p\\.m)?(?: ([^ ]+))?(?= |$)`);
+
+const LATE_MORNING: WordList = { latin: [...AM_WORDS.latin!, "afternoon", "dopahar", "dopehar"], devanagari: [...AM_WORDS.devanagari!, "दोपहर"] };
+const LATE_NIGHT: WordList = { latin: ["night", "raat"], devanagari: ["रात"] };
+
+/* sava +15, saadhe +30, paune -15 minutes. */
+function quarterTime(quarter: Quarter, h: number, plain: string): TimeHint {
+  if (h < 1 || h > 23) return { kind: "invalid" };
+  if (quarter !== "paune") return fromHour(h, quarter === "sava" ? 15 : 30, meridiemWord(plain));
+  // 11:45 falls in the other half of the day than twelve does: "dopahar paune barah" is 11:45 in the morning.
+  if (h === 12) return fromHour(11, 45, hasAny(plain, LATE_NIGHT) ? "pm" : hasAny(plain, LATE_MORNING) && !hasAny(plain, { latin: ["am"] }) ? "am" : null);
+  return fromHour(h === 1 ? 12 : h - 1, 45, meridiemWord(plain));
+}
+
+/* Where something was found in the plain message. */
+export type Span = { start: number; end: number };
+
+const isOclock = (w: string | undefined) => w !== undefined && OCLOCK_WORDS.some((o) => nfc(o) === w);
+const isAmPm = (w: string | undefined) => w !== undefined && /^(?:am|pm|a\.m|p\.m)$/.test(w);
+
+/* Clock times written with a number word. Each check errs towards finding nothing. */
+function wordTimes(plain: string): Array<Span & { hour: number; quarter: Quarter | null }> {
+  const words = [...plain.matchAll(/[^ ]+/g)].map((m) => ({ w: m[0], start: m.index, end: m.index + m[0].length }));
+  const dates = findDates(plain);
+  const inDate = (i: number) => words[i] !== undefined && dates.some((d) => words[i]!.start >= d.start && words[i]!.end <= d.end);
+  const at = (i: number) => (inDate(i) ? undefined : words[i]?.w);
+  const isNumber = (i: number) => {
+    const w = at(i);
+    if (w === undefined || TITLE_WORDS.has(at(i - 1) ?? "")) return false; // "Dr Das"
+    if (w === "do" || w === nfc("दो")) return !DO_IT.has(at(i - 1) ?? "");
+    return NUMBER_WORDS.has(w) || /^\d{1,2}$/.test(w);
+  };
+
+  const found: Array<Span & { hour: number; quarter: Quarter | null }> = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = at(i);
+    const hour = word === undefined ? undefined : NUMBER_WORDS.get(word);
+    if (hour === undefined) continue;
+    const quarter = QUARTER_WORDS.get(at(i - 1) ?? "") ?? null;
+    const next = at(i + 1);
+    const before = quarter ? i - 2 : i - 1;
+
+    // What stands before it: a name, another number, or a form that isn't supported.
+    const previous = at(before) ?? "";
+    if (TITLE_WORDS.has(previous) || UNSUPPORTED_BEFORE.has(previous) || isNumber(before)) continue;
+    if (BETWEEN_NUMBERS.has(previous) && (isNumber(before - 1) || UNSUPPORTED_BEFORE.has(at(before - 1) ?? "") || UNIT_WORDS.has(at(before - 1) ?? ""))) continue;
+
+    // What makes it a time.
+    const marked = isOclock(next) || (word !== "sat" && isAmPm(next));
+    if (marked) {
+      const after = at(i + 2) ?? "";
+      if (MINUTES_AFTER.has(after) || (/^\d{1,2}$/.test(after) && UNIT_WORDS.has(at(i + 3) ?? ""))) continue;
+      found.push({ start: words[quarter ? i - 1 : i]!.start, end: words[i + 1]!.end, hour, quarter });
+      continue;
+    }
+    if (word === "sat") continue;
+    if (quarter) {
+      if (meridiemWord(plain) && !UNIT_WORDS.has(next ?? "") && !isNumber(i + 1)) found.push({ start: words[i - 1]!.start, end: words[i]!.end, hour, quarter });
+      continue;
+    }
+    if (previous === "at") {
+      const rest = plain.slice(words[i]!.end);
+      const then = next === "on" ? i + 2 : i + 1;
+      if (then >= words.length ? next === undefined : inDate(then) || /^ in the (?:morning|afternoon|evening)(?= |$)/.test(rest)) {
+        found.push({ start: words[i - 1]!.start, end: words[i]!.end, hour, quarter: null });
+      }
+    }
+  }
+  return found;
+}
 
 export function parseTime(plain: string): TimeHint | null {
   if (/(?:^| )(?:noon|midday)(?= |$)/.test(plain)) return { kind: "time", time: "12:00" };
+  const shifted = plain.match(SAVA_PAUNE_RE);
+  if (shifted && (shifted[3] || (meridiemWord(plain) && !UNIT_WORDS.has(shifted[4] ?? "")))) {
+    return quarterTime(QUARTER_WORDS.get(shifted[1]!)!, Number(shifted[2]), plain);
+  }
   const explicit = plain.match(/(?:^| |@)(\d{1,2})(?:[:.](\d{2}))? ?(am|pm|a\.m|p\.m)(?= |$)/);
   if (explicit) {
     const h = Number(explicit[1]);
@@ -252,7 +400,32 @@ export function parseTime(plain: string): TimeHint | null {
   if (oclock) return fromHour(Number(oclock[1]), 0, meridiem);
   const at = plain.match(/(?:^| )(?:at|@) ?(\d{1,2})(?= |$)/);
   if (at) return fromHour(Number(at[1]), 0, meridiem);
+  const word = wordTimes(plain)[0];
+  if (word) return word.quarter ? quarterTime(word.quarter, word.hour, plain) : fromHour(word.hour, 0, meridiem);
   return null;
+}
+
+const DIGIT_TIME_RE = new RegExp(
+  "(?<=^| |@)(?:" +
+    [
+      `(?:at )?(?:(?:${QUARTER}) )?\\d{1,2}(?:[:.]\\d{2})? ?(?:am|pm|a\\.m|p\\.m|${OCLOCK})`,
+      `(?:${QUARTER}) \\d{1,2}`,
+      "(?:at )?\\d{1,2}:\\d{2}",
+      "at \\d{1,2}",
+      "noon|midday",
+    ].join("|") +
+    ")(?= |$)",
+  "g",
+);
+
+/* Every clock time in the message, in reading order (plan 83). Each span is read by parseTime. */
+export function findTimes(plain: string): Span[] {
+  const digits = [...plain.matchAll(DIGIT_TIME_RE)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  const dates = findDates(plain);
+  const overlaps = (a: Span, b: Span) => a.start < b.end && b.start < a.end;
+  return [...digits, ...wordTimes(plain).map(({ start, end }) => ({ start, end }))]
+    .filter((t) => !dates.some((d) => overlaps(d, t)))
+    .sort((a, b) => a.start - b.start);
 }
 
 /* The times a hint can mean: one for a definite time, two for an ambiguous hour. */

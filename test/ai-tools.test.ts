@@ -127,3 +127,28 @@ describe("read tools", () => {
     assert.deepEqual(await runReadTool(c, "day_summary", { dateHint: "tomorrow" }), { date: TOMORROW, total: 2, byStatus: { scheduled: 2 } });
   });
 });
+
+describe("search_doctors across scripts (plan 83)", () => {
+  const doctor = (n: number, fullName: string, specialization = "Cardiology") => ({ id: uuid(n), fullName, specialization, isActive: true });
+
+  it("finds a doctor in the other script, with the same reply fields and the one read as before", async () => {
+    const c = ctx();
+    const result = await runReadTool(c, "search_doctors", { name: "डॉक्टर राव" });
+    assert.deepEqual(result, { doctors: [{ handle: "D1", name: "Anita Rao", specialization: "Cardiology" }] });
+    assert.deepEqual((c.reader as FakeClinicReader).calls, ["listDoctors"]);
+  });
+
+  it("two doctors with the name are both returned; the specialization narrows them", async () => {
+    const reader = new FakeClinicReader();
+    reader.doctorRows = [doctor(1, "Dr. Sharma"), doctor(2, "डॉ. शर्मा", "Dermatology"), doctor(3, "Ravindra Jain"), doctor(4, "Ravi Kumar", "Dermatology")];
+    const names = async (args: Record<string, string>) => ((await runReadTool(ctx(reader), "search_doctors", args)) as { doctors: { name: string }[] }).doctors.map((d) => d.name);
+    assert.deepEqual(await names({ name: "शर्मा" }), ["डॉ. शर्मा", "Dr. Sharma"]);
+    assert.deepEqual(await names({ name: "Sharma", specialization: "skin" }), ["डॉ. शर्मा"]);
+    assert.deepEqual(await names({ name: "Ravi" }), ["Ravi Kumar"]);
+    assert.deepEqual(await names({ name: "Ravi", specialization: "heart" }), ["Ravindra Jain"]);
+  });
+
+  it("an inactive doctor is not found in either script", async () => {
+    assert.deepEqual(((await runReadTool(ctx(), "search_doctors", { name: "चित्रा सेन" })) as { doctors: unknown[] }).doctors, []);
+  });
+});
