@@ -5,13 +5,17 @@ Before anything runs, assistant.service.ts has checked the role allow-list, the 
 every handle in the arguments was handed out in this conversation. Results go back to the model as
 handle-labelled data only (no IDs, phone numbers, dates of birth, notes or reasons) and are capped. */
 import type { UserRole } from "../../../models/enums";
+import type { Move } from "../assistant.move";
 import { parseDate, type DateHint } from "../assistant.normalize";
 import type { ConversationStateValue } from "../conversation.state";
 import { ageOn } from "../assistant.replies";
 import type { ClinicReader } from "./clinic";
 import { MAX_ROWS } from "./clinic";
 import { assignHandle, resolveHandle } from "./handles";
+import { matchByName } from "./names";
 import type { ToolName } from "./specs";
+
+export { matchesName } from "./names";
 
 export const MAX_SLOTS = 12;
 /* Booking window: clinic today up to 90 days ahead (doctors.types MAX_DAYS_AHEAD). */
@@ -31,6 +35,8 @@ export type ToolContext = {
   today: string;
   /* The date the server read from the user's own message, which overrides any model date. */
   messageDate: DateHint | null;
+  /* Plan 83: set only while a visit is being moved. The message's current and new date, told apart. */
+  move?: Move;
   lastRead: LastRead | null;
 };
 
@@ -42,23 +48,28 @@ export const inWindow = (date: string, today: string) => date >= today && date <
 
 /* The date to use: the user's own words first (normalizer), then the model's hint read by the same
 normalizer, then a model ISO date, then the remembered date. Returns the problem date when it is
-outside the window. */
+outside the window.
+
+While a visit is being moved this is the NEW date. If the message names the current date or time, the
+model's date is not used (it may be the current one), and today is never assumed: null means ask. */
 export function resolveDate(
-  ctx: Pick<ToolContext, "messageDate" | "state" | "today">,
+  ctx: Pick<ToolContext, "messageDate" | "move" | "state" | "today">,
   args: { date?: string; dateHint?: string },
   fallbackToday: boolean,
 ): { date: string } | { outside: string } | null {
-  const fromMessage = ctx.messageDate;
-  const fromHint = args.dateHint ? parseDate(args.dateHint.toLowerCase(), ctx.today) : null;
+  const marked = ctx.move?.marked === true;
+  if (marked && (ctx.move!.unclear || ctx.move!.target.date?.kind === "invalid")) return null;
+  const fromMessage = marked ? ctx.move!.target.date : ctx.messageDate;
+  const fromHint = args.dateHint && !marked ? parseDate(args.dateHint.toLowerCase(), ctx.today) : null;
   const pick = [fromMessage, fromHint].find((h) => h && h.kind !== "invalid");
   if (pick?.kind === "date") return inWindow(pick.date, ctx.today) ? { date: pick.date } : { outside: pick.date };
   if (pick?.kind === "past") return { outside: pick.date };
-  const iso = args.date ?? ctx.state.entities.date;
+  const iso = (marked ? undefined : args.date) ?? ctx.state.entities.date;
   if (iso) return inWindow(iso, ctx.today) ? { date: iso } : { outside: iso };
-  return fallbackToday ? { date: ctx.today } : null;
+  return fallbackToday && !ctx.move ? { date: ctx.today } : null;
 }
 
-/* ---- Doctor matching --------------------------------------------------------------------------- */
+/* ---- Specialization matching ------------------------------------------------------------------- */
 
 const SPECIALIZATION_SYNONYMS: Record<string, readonly string[]> = {
   cardiology: ["cardiologist", "heart", "dil", "दिल", "हृदय"],
@@ -81,8 +92,6 @@ const simplify = (text: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-const TITLES = new Set(["dr", "doctor", "doc", "डॉ", "डॉक्टर"]);
-
 function canonicalSpecialization(text: string): string {
   const s = simplify(text);
   for (const [canonical, words] of Object.entries(SPECIALIZATION_SYNONYMS)) {
@@ -95,12 +104,6 @@ export function matchesSpecialization(doctorSpecialization: string, wanted: stri
   const a = canonicalSpecialization(doctorSpecialization);
   const b = canonicalSpecialization(wanted);
   return a === b || (b.length >= 4 && a.includes(b)) || (a.length >= 4 && b.includes(a));
-}
-
-export function matchesName(fullName: string, wanted: string): boolean {
-  const words = simplify(fullName).split(" ").filter((w) => !TITLES.has(w));
-  const tokens = simplify(wanted).split(" ").filter((t) => t.length >= 2 && !TITLES.has(t));
-  return tokens.length > 0 && tokens.every((t) => words.some((w) => w.startsWith(t)));
 }
 
 /* ---- The tools --------------------------------------------------------------------------------- */
@@ -134,9 +137,8 @@ export async function runReadTool(ctx: ToolContext, name: ReadToolName, args: Ar
       const all = await reader.listDoctors();
       const name_ = str(args.name);
       const spec = str(args.specialization);
-      const rows = all
-        .filter((d) => (!name_ || matchesName(d.fullName, name_)) && (!spec || matchesSpecialization(d.specialization, spec)))
-        .slice(0, MAX_ROWS);
+      const inSpecialization = all.filter((d) => !spec || matchesSpecialization(d.specialization, spec));
+      const rows = (name_ ? matchByName(inSpecialization, (d) => d.fullName, name_) : inSpecialization).slice(0, MAX_ROWS);
       const handles = rows.map((d) => assignHandle(state, { type: "doctor", id: d.id }));
       ctx.lastRead = { tool: name, handles };
       return {
@@ -148,7 +150,8 @@ export async function runReadTool(ctx: ToolContext, name: ReadToolName, args: Ar
     case "check_free_times": {
       const doctor = resolveHandle(state, str(args.doctor), "doctor");
       if (!doctor) throw new ToolNotFound();
-      const when = resolveDate(ctx, { date: str(args.date), dateHint: str(args.dateHint) }, true)!;
+      const when = resolveDate(ctx, { date: str(args.date), dateHint: str(args.dateHint) }, true);
+      if (!when) return { problem: "date_unclear" };
       if ("outside" in when) return { problem: "date_outside_booking_window", date: when.outside, window: `${ctx.today} to ${addDaysIso(ctx.today, WINDOW_DAYS)}` };
       const times = (await reader.freeSlots(doctor.id, when.date)).slice(0, MAX_SLOTS);
       const handles = times.map((t) => assignHandle(state, { type: "slot", doctorId: doctor.id, date: when.date, startTime: t }));
@@ -162,9 +165,18 @@ export async function runReadTool(ctx: ToolContext, name: ReadToolName, args: Ar
       const patientHandle = str(args.patient);
       const patient = patientHandle ? resolveHandle(state, patientHandle, "patient") : null;
       if (patientHandle && !patient) throw new ToolNotFound();
-      const when = resolveDate(ctx, { date: str(args.date), dateHint: str(args.dateHint) }, false);
-      const date = when && "date" in when ? when.date : when && "outside" in when ? when.outside : undefined;
-      const upcomingOnly = args.upcomingOnly === true || (!date && !!patient);
+      let date: string | undefined;
+      let upcomingOnly: boolean;
+      if (ctx.move) {
+        // Finding the visit to move: by its current date, never by the new one.
+        const current = ctx.move.original.date;
+        date = current && current.kind !== "invalid" ? current.date : undefined;
+        upcomingOnly = !date || (args.upcomingOnly === true && date >= ctx.today);
+      } else {
+        const when = resolveDate(ctx, { date: str(args.date), dateHint: str(args.dateHint) }, false);
+        date = when && "date" in when ? when.date : when && "outside" in when ? when.outside : undefined;
+        upcomingOnly = args.upcomingOnly === true || (!date && !!patient);
+      }
       const rows = await reader.listAppointments({ patientId: patient?.id, date, upcomingOnly });
       const handles = rows.map((a) => assignHandle(state, { type: "appointment", id: a.id }));
       const doctorHandles = rows.map((a) => assignHandle(state, { type: "doctor", id: a.doctorId }));
@@ -175,7 +187,8 @@ export async function runReadTool(ctx: ToolContext, name: ReadToolName, args: Ar
     }
 
     case "day_summary": {
-      const when = resolveDate(ctx, { date: str(args.date), dateHint: str(args.dateHint) }, true)!;
+      const when = resolveDate(ctx, { date: str(args.date), dateHint: str(args.dateHint) }, true);
+      if (!when) return { problem: "date_unclear" };
       const date = "date" in when ? when.date : when.outside;
       const summary = await reader.daySummary(date);
       state.entities.date = date;
