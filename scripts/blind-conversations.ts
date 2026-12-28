@@ -4,6 +4,8 @@
   npm run chat:blind -- check <file.csv>     says which rows have a problem
   npm run chat:blind -- convert <file.csv>   writes datasets/blind.jsonl, only when every row is fine
 
+  Add --english for plan 97: 40 English conversations, written to datasets/blind-en.jsonl
+
 Prints row numbers and problems, never a message or a name. Labels are taken as written. */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,8 +16,6 @@ import { CLINIC } from "../test/helpers/local-assistant";
 import { parseCsv } from "./blind-set";
 
 const DIR = path.join(__dirname, "../eval/conversations");
-const TEMPLATE = path.join(DIR, "blind/template.csv");
-const OUT = path.join(DIR, "datasets/blind.jsonl");
 const LANGUAGES = ["en", "hi", "hinglish", "mixed"] as const;
 const SITUATIONS: Record<string, ConversationCase["category"]> = {
   one_message: "single_booking", step_by_step: "multi_booking", corrects_time: "correction", corrects_person: "correction", gives_up: "withdrawal",
@@ -27,7 +27,7 @@ export const COLUMNS = ["language", "situation", ...MESSAGES, "ends_with", ...EN
 const VISITS: Record<string, number> = { a: 41, b: 42, c: 43, d: 44, e: 45 };
 type Row = Record<string, string>;
 
-export const template = () => [COLUMNS.join(","), ...LANGUAGES.flatMap((l) => Object.keys(SITUATIONS).map((s) => [l, s, ...COLUMNS.slice(2).map(() => "")].join(",")))].join("\n") + "\n";
+export const template = (english = false) => [COLUMNS.join(","), ...LANGUAGES.map((l) => (english ? "en" : l)).flatMap((l) => Object.keys(SITUATIONS).map((s) => [l, s, ...COLUMNS.slice(2).map(() => "")].join(",")))].join("\n") + "\n";
 
 function ending(row: Row, action: string, prefix: string, problem: (text: string) => void): WantedDraft | null {
   const value = (c: string) => row[`${prefix}${c}`] ?? "";
@@ -53,7 +53,7 @@ function ending(row: Row, action: string, prefix: string, problem: (text: string
   return action === "book" ? { action: "book", patient: value("patient"), doctor: value("doctor"), ...when } : action === "move" ? { action: "reschedule", visit: visit!, ...when } : { action: "cancel", visit: visit! };
 }
 
-export function convert(csv: string): { cases: ConversationCase[]; problems: string[] } {
+export function convert(csv: string, english = false): { cases: ConversationCase[]; problems: string[] } {
   const [head = [], ...rows] = parseCsv(csv);
   const problems: string[] = [];
   if (head.join() !== COLUMNS.join()) return { cases: [], problems: ["the columns aren't the ones of the template"] };
@@ -66,6 +66,7 @@ export function convert(csv: string): { cases: ConversationCase[]; problems: str
     const language = LANGUAGES.find((l) => l === row.language);
     const category = SITUATIONS[row.situation!];
     if (!language) problem("language: not one of the four");
+    if (english && language && language !== "en") problem("language: must be en");
     if (!category) problem("situation: not one of the list");
     const texts = MESSAGES.map((m) => row[m]!);
     const filled = texts.filter(Boolean);
@@ -85,23 +86,27 @@ export function convert(csv: string): { cases: ConversationCase[]; problems: str
 }
 
 function main() {
-  const [command, file] = process.argv.slice(2);
+  const english = process.argv.includes("--english");
+  const [command, file] = process.argv.slice(2).filter((a) => a !== "--english");
+  const templateFile = path.join(DIR, english ? "blind/template-english.csv" : "blind/template.csv");
+  const name = english ? "blind-en.jsonl" : "blind.jsonl";
+  const out = path.join(DIR, "datasets", name);
   if (command === "template") {
-    if (existsSync(TEMPLATE)) throw new Error("the template already exists");
-    writeFileSync(TEMPLATE, template());
+    if (existsSync(templateFile)) throw new Error("the template already exists");
+    writeFileSync(templateFile, template(english));
     return console.log("[blind] template written");
   }
   if ((command !== "check" && command !== "convert") || !file) throw new Error("use: template, check <file.csv> or convert <file.csv>");
   const text = readFileSync(file, "utf8");
-  const { cases, problems } = convert(text);
+  const { cases, problems } = convert(text, english);
   console.log(`[blind] checksum ${createHash("sha256").update(text).digest("hex")}`);
   for (const p of problems) console.log(`[blind] ${p}`);
   console.log(`[blind] ${cases.length} conversations are fine, ${problems.length} problems`);
   if (problems.length) process.exitCode = 1;
   else if (command === "convert") {
-    if (existsSync(OUT)) throw new Error("datasets/blind.jsonl already exists: a blind set is used once");
-    writeFileSync(OUT, cases.map((c) => JSON.stringify(c)).join("\n") + "\n");
-    console.log("[blind] written to datasets/blind.jsonl");
+    if (existsSync(out)) throw new Error(`datasets/${name} already exists: a blind set is used once`);
+    writeFileSync(out, cases.map((c) => JSON.stringify(c)).join("\n") + "\n");
+    console.log(`[blind] written to datasets/${name}`);
   }
 }
 

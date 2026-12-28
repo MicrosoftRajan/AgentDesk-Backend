@@ -1,6 +1,7 @@
 /* Plan 95: the comparison and blind-set tools, without a model or the network. */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadConversations } from "../eval/conversations/case";
@@ -10,8 +11,10 @@ import { withBudget } from "../eval/run";
 import { extractionSchema } from "../src/modules/ai/extraction/extraction.schema";
 import type { LlmProvider } from "../src/services/llm/provider";
 import { COLUMNS, convert, template } from "../scripts/blind-conversations";
-import { noticeStop, parseArgs, print, refusal, runAll, watch } from "../scripts/conversation-bench";
-import { SPOKEN } from "../scripts/voice-e2e";
+import { noticeStop, parseArgs, partsOf, print, refusal, runAll, watch } from "../scripts/conversation-bench";
+import { SPOKEN, heardKeys } from "../scripts/voice-e2e";
+import { englishBlindIsClean } from "../scripts/blind-gate";
+import { FROZEN_FILE } from "../scripts/llm-bench";
 
 const cases = loadConversations("dev").slice(0, 12);
 const req = { system: "s", messages: [], maxTokens: 10, temperature: 0, signal: AbortSignal.timeout(1000) } as never;
@@ -22,6 +25,9 @@ describe("the comparison tool (plan 95)", () => {
     const facts = { cohereKey: true, blindSet: false };
     assert.equal(refusal(parseArgs([]), facts), null);
     assert.match(refusal(parseArgs(["--provider=local"]), facts)!, /blind set/);
+    // The approved early look covers the development set only.
+    assert.equal(refusal(parseArgs(["--provider=local", "--before-blind"]), facts), null);
+    for (const set of ["holdout", "blind", "blind-en"]) assert.match(refusal(parseArgs(["--provider=local", "--before-blind", `--set=${set}`]), facts)!, /blind set/);
     assert.match(refusal(parseArgs(["--provider=cohere"]), facts)!, /approval/);
     assert.match(refusal(parseArgs(["--provider=cohere", "--approve-paid"]), { ...facts, cohereKey: false })!, /COHERE_API_KEY/);
     for (const bad of ["--set=final", "--max-cost-usd=0", "--max-cost-usd=1000", "--force"]) assert.throws(() => parseArgs([bad]));
@@ -85,4 +91,53 @@ it("the spoken conversations cover the languages, all three actions, a correctio
   assert.deepEqual([...new Set(SPOKEN.map((s) => s.language))].sort(), ["en", "hi", "hinglish"]);
   assert.deepEqual([...new Set(SPOKEN.flatMap((s) => (s.want ? [s.want.action] : [])))].sort(), ["book", "cancel", "reschedule"]);
   for (const c of ["correction", "withdrawal", "negation"]) assert.ok(SPOKEN.some((s) => s.category === c));
+});
+
+describe("English first (plan 97)", () => {
+  it("English is scored apart, and nothing is left out", () => {
+    const all = loadConversations("dev");
+    const parts = partsOf(all);
+    assert.deepEqual(parts.map(([, c]) => c.length), [28, 34]);
+    assert.ok(parts[0]![1].every((c) => c.language === "en") && parts[1]![1].every((c) => c.language !== "en"));
+    assert.equal(parseArgs(["--lang=en"]).lang, "en");
+    assert.throws(() => parseArgs(["--lang=fr"]));
+  });
+  it("the English template has 40 rows, and another language is refused", () => {
+    assert.equal(readFileSync(path.join(__dirname, "../eval/conversations/blind/template-english.csv"), "utf8"), template(true));
+    const rows = template(true).trim().split("\n").slice(1);
+    assert.deepEqual([rows.length, new Set(rows.map((r) => r.split(",")[0])).size], [40, 1]);
+    assert.ok(convert(template().replace(/\n$/, ""), true).problems.some((p) => /must be en/.test(p)));
+  });
+  it("the lock opens only after a whole, frozen English blind run without a blocker", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "blind-gate-"));
+    const frozen = JSON.parse(readFileSync(FROZEN_FILE, "utf8")) as { promptSha256: string };
+    const meta = {
+      benchmark: "b", startedAt: "2026-12-28T00:00:00.000Z", set: "blind-en", scope: "all", complete: true, stopReason: null, gitCommit: "x", gitClean: true, promptVersion: "6", promptSha256: frozen.promptSha256, mode: "json_schema", context: 4096, temperature: 0, maxTokens: 400,
+      model: "m", modelFile: "m", modelSha256: "m", runtime: "r", hardware: "h", performance: { modelVersion: null, quantization: null, fileSizeGb: null, loadSeconds: null, peakRamGb: null, cpuGpu: null },
+      resources: { samples: 0, firstRequestMs: null, restartSeconds: [], restartFirstRequestMs: [], peakFootprintGb: null, swapStartGb: null, swapPeakGb: null, lowestFreePercent: null, peakCpuPercent: null },
+    };
+    const opens = (change: object, blockers = 0) => {
+      writeFileSync(path.join(dir, "a.meta.json"), JSON.stringify({ ...meta, ...change }));
+      return englishBlindIsClean(dir, async () => blockers);
+    };
+    try {
+      assert.equal(await englishBlindIsClean(dir), false);
+      assert.equal(await opens({}), true);
+      assert.equal(await opens({}, 1), false);
+      for (const change of [{ complete: false }, { set: "dev" }, { set: "blind-final" }, { scope: "sample=5" }, { promptSha256: "other" }]) assert.equal(await opens(change), false, JSON.stringify(change));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("15 English conversations are spoken; every one names what has to be heard", () => {
+    const english = SPOKEN.filter((s) => s.language === "en");
+    assert.equal(english.length, 15);
+    for (const s of english) assert.deepEqual(heardKeys(s.keys!, s.says), { heard: s.keys!.length, of: s.keys!.length }, s.id);
+    for (const c of ["correction", "withdrawal", "negation", "relative", "caller", "unsupported"]) assert.ok(english.some((s) => s.category === c), c);
+  });
+  it("reads a time however Whisper writes it", () => {
+    for (const text of ["at 4 PM.", "at 4pm", "at 4 p.m.", "at 4:00 p.m. on Monday", "at four PM"]) assert.equal(heardKeys(["4 pm"], [text]).heard, 1, text);
+    assert.equal(heardKeys(["4 pm"], ["at 14 pm"]).heard, 0);
+    assert.equal(heardKeys(["rohan"], ["Book Rowan"]).heard, 0);
+  });
 });

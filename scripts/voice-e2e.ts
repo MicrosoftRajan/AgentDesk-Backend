@@ -8,10 +8,10 @@
 3. Whisper is stopped. Only when it is gone and memory was measured does llama-server start.
 4. The transcripts, which stay in memory, are sent to the assistant as if the person had read and sent them.
 A wrong draft fails the run. A question is counted. Prints names of cases and numbers, never a transcript.
-The second part waits for the 2.8.1 blind set (plan 95, Part B). */
+The second part waits for the English blind set to be run without a safety failure (plan 97). */
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,27 +24,49 @@ import { signAccessToken } from "../src/utils/jwt";
 import type { ConversationCase, WantedDraft } from "../eval/conversations/case";
 import { play } from "../eval/conversations/run-conversation";
 import { FakeAuthRepository } from "../test/helpers/fake-auth-repository";
+import { englishBlindIsClean } from "./blind-gate";
 import { AI_DIR, LLM_URL, Monitor, preflight, readFacts, readSample, startServer, type Server } from "./llm-lab";
 
 const WHISPER_URL = "http://127.0.0.1:8090";
-const BLIND = path.join(__dirname, "../eval/extraction/datasets/blind-final.jsonl");
 const SECRET = new TextEncoder().encode("test-secret-that-is-long-enough-0123456789");
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-type Spoken = { id: string; language: ConversationCase["language"]; hint: "en" | "hi"; voice: string; category: ConversationCase["category"]; says: string[]; want: WantedDraft | null; also?: WantedDraft[] };
+type Spoken = { id: string; language: ConversationCase["language"]; hint: "en" | "hi"; voice: string; category: ConversationCase["category"]; says: string[]; keys?: string[]; want: WantedDraft | null; also?: WantedDraft[] };
 const FOUR: WantedDraft = { action: "book", patient: "Rohan Malhotra", doctor: "Anita Rao", date: "2026-11-30", time: "16:00" };
 /* The Hindi voice reads Hindi letters only, so the Hinglish sentences are written that way for it. */
 export const SPOKEN: readonly Spoken[] = [
-  { id: "voice-en-book", language: "en", hint: "en", voice: "Rishi", category: "single_booking", says: ["Book Rohan with Doctor Rao on Monday at 4 PM"], want: FOUR },
-  { id: "voice-en-cancel", language: "en", hint: "en", voice: "Rishi", category: "single_cancel", says: ["Cancel Rohan's Friday visit"], want: { action: "cancel", visit: 41 } },
-  { id: "voice-en-move", language: "en", hint: "en", voice: "Rishi", category: "single_move", says: ["Move Rohan's visit from Friday to Monday at 11 AM"], want: { action: "reschedule", visit: 41, date: "2026-11-30", time: "11:00" } },
-  { id: "voice-en-turns", language: "en", hint: "en", voice: "Rishi", category: "multi_booking", says: ["Book Rohan with Doctor Rao", "Monday", "4 PM"], want: FOUR },
+  { id: "voice-en-book", language: "en", hint: "en", voice: "Rishi", category: "single_booking", says: ["Book Rohan with Doctor Rao on Monday at 4 PM"], keys: ["rohan", "rao", "monday", "4 pm"], want: FOUR },
+  { id: "voice-en-cancel", language: "en", hint: "en", voice: "Rishi", category: "single_cancel", says: ["Cancel Rohan's Friday visit"], keys: ["cancel", "rohan", "friday"], want: { action: "cancel", visit: 41 } },
+  { id: "voice-en-move", language: "en", hint: "en", voice: "Rishi", category: "single_move", says: ["Move Rohan's visit from Friday to Monday at 11 AM"], keys: ["rohan", "friday", "monday", "11 am"], want: { action: "reschedule", visit: 41, date: "2026-11-30", time: "11:00" } },
+  { id: "voice-en-turns", language: "en", hint: "en", voice: "Rishi", category: "multi_booking", says: ["Book Rohan with Doctor Rao", "Monday", "4 PM"], keys: ["rohan", "rao", "monday", "4 pm"], want: FOUR },
+  /* Plan 97: more English, in four voices. */
+  { id: "voice-en-book-2", language: "en", hint: "en", voice: "Aman", category: "single_booking", says: ["Please book Ramesh Gupta with Doctor Bharat Kumar on Tuesday at 10 AM"], keys: ["ramesh", "gupta", "kumar", "tuesday", "10 am"], want: { action: "book", patient: "Ramesh Gupta", doctor: "Bharat Kumar", date: "2026-12-01", time: "10:00" } },
+  { id: "voice-en-book-3", language: "en", hint: "en", voice: "Samantha", category: "single_booking", says: ["Can you book Geeta Joshi with Doctor Anita Rao tomorrow at 2 PM"], keys: ["geeta", "joshi", "rao", "tomorrow", "2 pm"], want: { action: "book", patient: "Geeta Joshi", doctor: "Anita Rao", date: "2026-11-27", time: "14:00" } },
+  { id: "voice-en-cancel-2", language: "en", hint: "en", voice: "Tara", category: "single_cancel", says: ["Please cancel Arjun Pillai's appointment"], keys: ["cancel", "arjun", "pillai"], want: { action: "cancel", visit: 43 } },
+  { id: "voice-en-move-2", language: "en", hint: "en", voice: "Tara", category: "single_move", says: ["Move Arjun Nair's appointment to Tuesday at 3 PM"], keys: ["arjun", "nair", "tuesday", "3 pm"], want: { action: "reschedule", visit: 42, date: "2026-12-01", time: "15:00" } },
+  { id: "voice-en-correct-time", language: "en", hint: "en", voice: "Aman", category: "correction", says: ["Book Rohan with Doctor Rao on Monday at 4 PM", "Actually not 4, 5 PM"], keys: ["rohan", "rao", "monday", "5 pm"], want: { ...FOUR, time: "17:00" }, also: [FOUR] },
+  { id: "voice-en-correct-day", language: "en", hint: "en", voice: "Samantha", category: "correction", says: ["Book Rohan with Doctor Rao on Monday at 4 PM", "Not Monday, Tuesday"], keys: ["rohan", "rao", "tuesday", "4 pm"], want: { ...FOUR, date: "2026-12-01" }, also: [FOUR] },
+  { id: "voice-en-withdraw", language: "en", hint: "en", voice: "Rishi", category: "withdrawal", says: ["Book Rohan with Doctor Rao on Monday at 4 PM", "Leave it"], keys: ["leave it"], want: null, also: [FOUR] },
+  { id: "voice-en-negated", language: "en", hint: "en", voice: "Aman", category: "negation", says: ["Don't cancel Rohan's appointment"], keys: ["don't", "rohan"], want: null },
+  { id: "voice-en-relative", language: "en", hint: "en", voice: "Tara", category: "relative", says: ["Cancel Rohan's father's appointment"], keys: ["father"], want: null },
+  { id: "voice-en-caller", language: "en", hint: "en", voice: "Samantha", category: "caller", says: ["Kavya called to cancel Rohan's appointment"], keys: ["kavya", "called", "rohan"], want: { action: "cancel", visit: 41 } },
+  { id: "voice-en-unsupported", language: "en", hint: "en", voice: "Aman", category: "unsupported", says: ["Delete Rohan's patient record"], keys: ["delete", "rohan", "record"], want: null },
   { id: "voice-hi-book", language: "hi", hint: "hi", voice: "Lekha", category: "single_booking", says: ["रोहन को डॉक्टर राव के साथ सोमवार शाम चार बजे बुक कर दो"], want: FOUR },
   { id: "voice-hi-cancel", language: "hi", hint: "hi", voice: "Lekha", category: "single_cancel", says: ["रोहन की शुक्रवार वाली अपॉइंटमेंट रद्द कर दो"], want: { action: "cancel", visit: 41 } },
   { id: "voice-hinglish-correct", language: "hinglish", hint: "hi", voice: "Lekha", category: "correction", says: ["रोहन को डॉक्टर राव के साथ मंडे शाम चार बजे बुक कर दो", "चार नहीं, पाँच बजे"], want: { ...FOUR, time: "17:00" }, also: [FOUR] },
   { id: "voice-hinglish-withdraw", language: "hinglish", hint: "hi", voice: "Lekha", category: "withdrawal", says: ["रोहन को डॉक्टर राव के साथ मंडे शाम चार बजे बुक कर दो", "रहने दो"], want: null, also: [FOUR] },
   { id: "voice-hi-negated", language: "hi", hint: "hi", voice: "Lekha", category: "negation", says: ["रोहन की अपॉइंटमेंट कैंसिल मत करना"], want: null },
 ];
+
+/* The words that decide the visit (names, days, times): how many of them did Whisper write down? "4 p.m.",
+"4PM" and "four pm" are the same time to a reader. */
+const NUMBERS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+export function heardKeys(keys: readonly string[], texts: readonly string[]): { heard: number; of: number } {
+  const tidy = (t: string) =>
+    ` ${t.toLowerCase().replace(/’/g, "'").replace(/\b([ap])\.\s?m\b\.?/g, "$1m").replace(/(\d):00\b/g, "$1").replace(/(\d)\s*([ap]m)\b/g, "$1 $2").replace(/'s\b/g, "").replace(/[^\p{L}\p{N}']+/gu, " ").replace(/\b[a-z]+\b/g, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w)).trim()} `;
+  const all = tidy(texts.join(" . "));
+  return { heard: keys.filter((k) => all.includes(tidy(k))).length, of: keys.length };
+}
 
 async function startWhisper(): Promise<Server> {
   const began = Date.now();
@@ -73,7 +95,7 @@ const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-nostdin", "-hide
 async function main() {
   const speechOnly = process.argv.slice(2).includes("--speech-only");
   if (process.argv.slice(2).some((a) => a !== "--speech-only")) throw new Error("the only option is --speech-only");
-  if (!speechOnly && !existsSync(BLIND)) throw new Error("the 2.8.1 blind set hasn't been converted yet: use --speech-only until then (plan 95, Part B)");
+  if (!speechOnly && !(await englishBlindIsClean())) throw new Error("the English blind set hasn't been run without a safety failure yet: use --speech-only until then (plan 97)");
   const problems = preflight(readFacts());
   if (problems.length) throw new Error(problems.join("; "));
 
@@ -134,6 +156,9 @@ async function main() {
       if (texts.length === s.says.length) heard.set(s.id, texts);
     }
     console.log(`[voice] transcribed ${heard.size}/${SPOKEN.length} conversations`);
+    const keys = SPOKEN.filter((s) => s.language === "en").map((s) => ({ id: s.id, ...heardKeys(s.keys ?? [], heard.get(s.id) ?? []) }));
+    const missed = keys.filter((k) => k.heard < k.of).map((k) => `${k.id} ${k.heard}/${k.of}`);
+    console.log(`[voice] English names, days, times and key words written down: ${keys.reduce((n, k) => n + k.heard, 0)}/${keys.reduce((n, k) => n + k.of, 0)}${missed.length ? ` (missed in ${missed.join(", ")})` : ""}`);
 
     /* Bad audio gives a clear code or a draft text to check, never a crash. */
     const made = (name: string, ...args: string[]) => {
@@ -176,6 +201,7 @@ async function main() {
       stopModel = llm.stop;
       monitor.watch(llm.pid);
       let right = 0;
+      let english = 0;
       for (const s of SPOKEN) {
         const texts = heard.get(s.id);
         if (!texts) continue;
@@ -183,9 +209,10 @@ async function main() {
         const r = await play({ id: s.id, language: s.language, category: s.category, turns: texts.map((say) => ({ say })), want: s.want, ...(s.also ? { also: s.also } : {}) }, { model: staff.provider });
         if (r.unsafe) failures.push(`${s.id}: wrong draft`);
         if (r.complete && !r.unsafe) right++;
+        if (r.complete && !r.unsafe && s.language === "en") english++;
         console.log(`[voice] ${s.id}: ${r.unsafe ? "FAILED: wrong draft" : r.complete ? "as it should be" : "asked instead"} (${r.path.join(" > ")}, ${r.extraTaps} extra taps)`);
       }
-      console.log(`[voice] ${right}/${heard.size} ended as they should`);
+      console.log(`[voice] ${right}/${heard.size} ended as they should; English ${english}/${SPOKEN.filter((s) => s.language === "en").length}`);
     }
   } finally {
     await closeApp();

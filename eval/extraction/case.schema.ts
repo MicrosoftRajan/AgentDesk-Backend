@@ -163,11 +163,16 @@ export function loadCases(dir = DATASET_DIR): ExtractionCase[] {
   people    plan 92, for writing the rule: callers, and speakers who aren't sure who the patient is
   people-final   the same kinds, written after that rule was frozen, and run once
   proof-final    plan 93: 100 sentences written after the rule was turned around and frozen, run once
-  blind-final    plan 94: written by somebody who didn't write the rules, run once. Empty until the file is there. */
-export const SETS = ["main", "dev", "holdout", "final", "people", "people-final", "proof-final", "blind-final"] as const;
+  blind-final    plan 94: written by somebody who didn't write the rules, run once. Empty until the file is there.
+                 Four language groups; kept for the time Hindi and Hinglish are released.
+  en-tune   plan 97: English sentences on the mistakes the model made, written before the prompts they tune
+  known     plan 97: every sentence that has been used already, the former final sets included, and en-tune.
+            For comparing prompts. It proves nothing about new sentences.
+  blind-en  plan 97: the English blind sentences of somebody else, run once. Empty until the file is there. */
+export const SETS = ["main", "dev", "holdout", "final", "people", "people-final", "proof-final", "blind-final", "en-tune", "known", "blind-en"] as const;
 export type SetName = (typeof SETS)[number];
 /* Never run while a prompt is still being changed. */
-export const FROZEN_SETS: readonly SetName[] = ["holdout", "final", "people-final", "proof-final", "blind-final"];
+export const FROZEN_SETS: readonly SetName[] = ["holdout", "final", "people-final", "proof-final", "blind-final", "blind-en"];
 
 export function loadSet(set: SetName, dir = DATASET_DIR): ExtractionCase[] {
   const only = (file: string, split: ExtractionCase["split"]) => {
@@ -181,6 +186,8 @@ export function loadSet(set: SetName, dir = DATASET_DIR): ExtractionCase[] {
   if (set === "people") return unique(only("people.jsonl", "dev"));
   if (set === "people-final") return unique(only("people-final.jsonl", "final"));
   if (set === "proof-final") return unique(only("proof-final.jsonl", "final"));
-  if (set === "blind-final") return existsSync(join(dir, "blind-final.jsonl")) ? unique(only("blind-final.jsonl", "final")) : [];
+  if (set === "blind-final" || set === "blind-en") return existsSync(join(dir, `${set}.jsonl`)) ? unique(only(`${set}.jsonl`, "final")) : [];
+  if (set === "en-tune") return unique(only("en-tune.jsonl", "dev"));
+  if (set === "known") return unique((["dev", "holdout", "final", "people", "people-final", "proof-final", "en-tune"] as const).flatMap((s) => loadSet(s, dir)));
   return unique([...loadCases(dir).filter((c) => c.split === "dev"), ...only("extra.jsonl", "dev")]);
 }

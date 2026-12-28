@@ -288,10 +288,9 @@ describe("questions, doubts and opinions (plan 87)", () => {
   table("move", ["Can we shift Priya ki visit to Friday shaam 5 baje", "Rahul ko Tuesday se Thursday shift kar do.", "Move Rahul's appointment from Monday to Friday."]);
 });
 
-/* Taking something back without saying so needs real understanding. Only the draft and a person's
-confirmation stop these; listed so that nobody assumes the rules do. */
-describe("known limit: a withdrawal that is only implied (plan 87)", () => {
-  table("cancel", ["Cancel Rahul's appointment. Oh, he is coming after all"]);
+/* Was a known limit until plan 97: "coming after all" contradicts the cancellation, so it is asked about. */
+describe("a withdrawal that is only implied (plans 87 and 97)", () => {
+  table("(ambiguous)", ["Cancel Rahul's appointment. Oh, he is coming after all"]);
 });
 
 describe("something other than a visit (plan 87)", () => {

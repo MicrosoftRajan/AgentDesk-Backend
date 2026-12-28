@@ -1,4 +1,4 @@
-/* Plan 84: is a quoted value really in the transcript, and in the right role? Pure; logs nothing.
+/* Plans 84 and 97: is a quoted value really in the transcript, and in the right role? Pure; logs nothing.
 
 Everything works on one cleaned copy of the transcript, the same text the date and time readers use:
 lower case, one Unicode form, ASCII digits, no punctuation, single spaces. A quote is cleaned the same
@@ -94,7 +94,7 @@ name has to follow, so "Rahul nahi aa raha, uski ..." still means Rahul. */
 const REJECTED_AFTER = new RegExp(`^ (?:(?:ji|जी) )?(?:${OF} )?${NOT_THEM} ((?:[^ ]+ ){1,3}?)${OF}(?= |$)`);
 const CORRECTED_AFTER = /^ (?:no )?(?:sorry|i mean|matlab|मतलब) ([^ ]+)/;
 const OTHER_DOCTOR_AFTER = new RegExp(`^ (?:(?:ke saath|के साथ) )?(?:(?:no|sorry|actually|i mean|matlab|मतलब|${NOT_THEM}) ){1,3}${TITLE} `);
-const REJECTED_BEFORE = new RegExp(`(?:^| )(?:not|instead of|rather than)(?: ${TITLE})? $`);
+const REJECTED_BEFORE = new RegExp(`(?:^| )(?:not|instead of|rather than)(?: with)?(?: ${TITLE})? $`);
 
 function rejected(plain: string, at: Evidence, role: "patient" | "doctor" | "specialization"): boolean {
   const [before, after] = [plain.slice(0, at.start), plain.slice(at.end)];
@@ -155,6 +155,26 @@ visit", "is Rao free". Otherwise a caller could be taken as the doctor ("Farhan 
 const WITH_AFTER = new RegExp(`^ (?:(?:ji|sahab|${nfc("जी|साहब")}) )?(?:[^ ]+ (?:wale|wala|${nfc("वाले|वाला")}) ${TITLE} )?(?:(?:ke|k|${nfc("के")}) (?:saath|sath|paas|pass|${nfc("साथ|पास")})|wali|wala|free|available|khali|${nfc("वाली|वाला|खाली|ख़ाली")})(?= |$)`);
 const WITH_BEFORE = /(?:^| )(?:with|see|under) $/;
 
+/* Plan 97: a doctor who can't be the one meant. "Dr Rao is away, book Arun with Dr Sen", "Dr Rao called". */
+const NOT_THERE_AFTER = new RegExp(`^ (?:(?:is|has|will be|won't|isn't|can't) )?(?:away|busy|full|off|out|closed|unavailable|on leave|on holiday|not|isn't|won't|can't|left|${nfc("nahi|nahin|nhi|chutti|busy|नहीं|नही|छुट्टी|व्यस्त")})(?= |$)`);
+const ONLY_SPEAKS_AFTER = new RegExp(`^ (?:called|rang|phoned|said|says|told|asked|asks|wants|suggested|mentioned|${nfc("ne|ने")}|(?:ka|ki|${nfc("का|की")}) (?:phone|call|message|${nfc("फोन|फ़ोन|कॉल|मैसेज")}))(?= |$)`);
+/* The other doctors with a title, and whether the visit is tied to them. */
+function otherDoctors(plain: string, best: Evidence): Array<{ place: Evidence; tied: boolean }> {
+  const words = plain.split(" ");
+  let at = 0;
+  return words.flatMap((word, i) => {
+    const start = at;
+    at += word.length + 1;
+    const own = start < best.end && best.start < start + word.length;
+    /* The word after a title; "dr anita [sharma]" is still the same doctor. */
+    if (i === 0 || !isTitle(words[i - 1]!) || isTitle(word) || own || COMMON_WORDS.has(word) || (start < best.start && best.start - (start + word.length) <= 1)) return [];
+    const place = { text: word, start, end: start + word.length };
+    return best.text.split(" ").includes(word) ? [] : [{ place, tied: isTied(plain, place) }];
+  });
+}
+const WITH_TITLE_BEFORE = new RegExp(`(?:^| )(?:with|see|under|for)(?: ${TITLE})? $`);
+const isTied = (plain: string, at: Span) => WITH_TITLE_BEFORE.test(plain.slice(0, at.start)) || WITH_AFTER.test(plain.slice(at.end));
+
 /* Never a name, and easily quoted as one. */
 const NEAR_NAMES = setOf("see seen meet visit milna milne milni milwana मिलना मिलने मिलनी मिलवाना paas pass need needs want wants fix dikhana dikhao de give get पास दे दिखाना दिखाओ");
 
@@ -167,7 +187,7 @@ export function checkName(plain: string, quote: string, role: "patient" | "docto
   const ordinary = (w: string) => COMMON_WORDS.has(w) || PATIENT_WORDS.has(w) || (role !== "specialization" && (NOT_NAMES.has(w) || NEAR_NAMES.has(w) || RELATIVES.has(w) || isKind(w) || /^\d+$/.test(w)));
   if (words.every(ordinary) || (role !== "specialization" && words.some(ordinary))) return { problem: "not_a_name" };
 
-  if (role === "patient" && words.some(isEveryday)) return { problem: "not_a_name" };
+  if (role !== "specialization" && words.some(isEveryday)) return { problem: "not_a_name" };
 
   const places = findQuote(plain, words.join(" "));
   if (places.length === 0) return { problem: "not_in_transcript" };
@@ -191,6 +211,14 @@ export function checkName(plain: string, quote: string, role: "patient" | "docto
   /* "Sharma doctor" and "skin doctor" look the same, so a word before "doctor" is a name only with a title. */
   if (role === "doctor" && (isTitle(words.at(-1)!) || (best.label !== "doctor" && DOCTOR_AFTER.test(plain.slice(best.place.end))))) return { problem: "not_a_name" };
   if (oneOfSeveral(plain, best.place) || rejected(plain, best.place, role)) return { problem: "ambiguous" };
+  if (role === "doctor") {
+    const after = plain.slice(best.place.end);
+    if (NOT_THERE_AFTER.test(after)) return { problem: "ambiguous" };
+    const tied = isTied(plain, best.place);
+    if (!tied && ONLY_SPEAKS_AFTER.test(after)) return { problem: "wrong_role" };
+    const others = otherDoctors(plain, best.place).filter((o) => o.tied && !rejected(plain, o.place, role));
+    if (others.length > 0) return { problem: tied ? "ambiguous" : "wrong_role" };
+  }
   if (role === "doctor" && best.label !== "doctor" && !WITH_AFTER.test(plain.slice(best.place.end)) && !WITH_BEFORE.test(plain.slice(0, best.place.start))) return { problem: "wrong_role" };
   return { name: best.place.text, evidence: best.place };
 }

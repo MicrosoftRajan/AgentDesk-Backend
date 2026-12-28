@@ -1,4 +1,4 @@
-/* Plans 85 and 87: did the person really ask for this action? Pure; logs nothing.
+/* Plans 85, 87 and 97: did the person really ask for this action? Pure; logs nothing.
 
 The model's intent is only a claim. A booking, cancellation or move goes on only when the transcript
 asks for exactly that action. Each action word is read together with the words beside it:
@@ -17,25 +17,25 @@ export type ActionReading = { asked: Action } | { problem: "missing" | "negated"
 const any = (...words: string[]) => `(?:${words.map(nfc).join("|")})`;
 const START = "(?<=^| )";
 const END = "(?= |$)";
-const VISIT = any("appointments?", "appoinment", "apointment", "appt", "visits?", "bookings?", "slots?", "अपॉइंटमेंट", "अपॉइन्टमेंट", "अपॉइंटमेन्ट", "अपाइंटमेंट", "विज़िट", "विजिट", "मुलाकात", "बुकिंग", "स्लॉट");
-const DO = any("kar", "karo", "kardo", "karna", "karni", "karwa", "karwao", "कर", "करो", "करना", "करनी", "करवा");
+const VISIT = any("appointments?", "appoinment", "apointment", "appt", "appointmnt", "apointmnt", "visits?", "bookings?", "slots?", "अपॉइंटमेंट", "अपॉइन्टमेंट", "अपॉइंटमेन्ट", "अपाइंटमेंट", "अपोइंटमेंट", "विज़िट", "विजिट", "मुलाकात", "बुकिंग", "स्लॉट");
+const DO = any("kar", "karo", "kardo", "krdo", "karna", "karni", "karwa", "karwao", "कर", "करो", "करना", "करनी", "करवा");
 
 /* ---- Action words -------------------------------------------------------------------------------- */
 
 const wordsNear = "(?: [^ ]+){0,8}";
 const ACTIONS: ReadonlyArray<readonly [Action, RegExp]> = (
   [
-    ["BOOK_APPOINTMENT", any("book", "बुक")],
+    ["BOOK_APPOINTMENT", any("book", "बुक", "बूक")],
     // The verb, not "my schedule" or "schedule for tomorrow".
     ["BOOK_APPOINTMENT", `(?<!${any("my", "the", "his", "her", "their", "mera", "meri", "ka", "ki", "मेरा", "मेरी", "का", "की")} )${any("schedule", "शेड्यूल")}(?! ${any("for", "of", "dikhao", "dikha", "batao", "kya", "दिखाओ", "बताओ", "क्या")}${END})`],
     // Ordinary words that mean booking only when said about a visit: "appointment laga do".
     ["BOOK_APPOINTMENT", `(?<=${START}${VISIT}${wordsNear} )${any("lagao", "laga", "lagana", "lagani", "lagwa", "lagwao", "fix", "tay", "rakho", "rakh", "banao", "bana", "dila", "de do", "dedo", "लगाओ", "लगा", "लगाना", "लगवा", "फिक्स", "तय", "रखो", "रख", "बनाओ", "बना", "दिला", "दे दो")}`],
     ["BOOK_APPOINTMENT", `${VISIT} ${any("chahiye", "chahie", "chaiye", "चाहिए", "चाहिये")}`],
     ["BOOK_APPOINTMENT", `${any("make", "fix", "arrange", "set up", "need", "want", "get", "give")}(?: ${any("a", "an", "the", "new", "another", "me", "him", "her", "them")}){0,3} ${VISIT}`],
-    ["CANCEL_APPOINTMENT", any("cancel", "cancle", "call off", "radd", "delete", "remove", "रद्द", "कैंसिल", "कैंसल", "कैन्सल", "डिलीट")],
+    ["CANCEL_APPOINTMENT", any("cancel", "cancle", "cancil", "call off", "radd", "delete", "remove", "रद्द", "कैंसिल", "कैंसल", "कैन्सल", "केंसल", "केंसिल", "डिलीट")],
     // Not "Monday se hata ke Friday ko": that is a move.
     ["CANCEL_APPOINTMENT", `${any("hatao", "hata", "hatana", "hatani", "hatwa", "हटाओ", "हटा", "हटाना", "हटानी", "हटवा")}(?! ${any("ke", "kar", "kar ke", "के", "कर", "कर के")}${END})`],
-    ["RESCHEDULE_APPOINTMENT", any("reschedule", "re-schedule", "rebook", "move", "shift", "postpone", "prepone", "change", "badlo", "badal", "badalna", "badalni", "badalwa", "रीशेड्यूल", "शिफ्ट", "मूव", "चेंज", "बदलो", "बदल", "बदलना", "बदलनी", "बदलवा")],
+    ["RESCHEDULE_APPOINTMENT", any("reschedule", "re-schedule", "resched", "rebook", "move", "shift", "postpone", "prepone", "change", "badlo", "badal", "badalna", "badalni", "badalwa", "रीशेड्यूल", "शिफ्ट", "मूव", "चेंज", "बदलो", "बदल", "बदलना", "बदलनी", "बदलवा")],
     ["RESCHEDULE_APPOINTMENT", `${any("aage", "peeche", "pichhe", "piche", "आगे", "पीछे")}(?= ${any(DO, "badha", "badhao", "बढ़ा", "बढ़ाओ")}${END})`],
     ["RESCHEDULE_APPOINTMENT", `${any("doosri", "dusri", "doosre", "dusre", "दूसरी", "दूसरे")} ${any("tarikh", "tareekh", "date", "din", "time", "samay", "तारीख", "तारीख़", "दिन", "समय")}`],
   ] as const
@@ -100,6 +100,13 @@ const CONDITION = new RegExp(`${START}${any("if", "unless", "agar", "yadi", "अ
 const FORGET_BEFORE = new RegExp(`${START}${any("don't", "dont", "don t", "do not", "never", "mat", "na", "मत", "ना")} ${any("forget", "bhoolna", "bhulna", "भूलना")}(?: (?!not |[a-z]+n't )[^ ]+){0,4} $`);
 const FORGET_AFTER = new RegExp(`^ ${any("karna", "karni", "करना", "करनी")} ${any("mat", "na", "nahi", "मत", "ना", "नहीं")} (?:bhool|bhul|${nfc("भूल")})`);
 
+/* "Meera ne Arun ki visit cancel karne ko bola hai": passed on, so it is asked for. Not "ko bola tha", "ko
+nahi bola", and not a question about it. */
+const PASSED_ON_AFTER = new RegExp(`^ ${any("karne", "krne", "करने")} ${any("ko", "को")} ${any("bola", "kaha", "बोला", "कहा")}(?: ${any("hai", "h", "है")})?(?! ${any("tha", "thi", "kya", "kisne", "nahi", "था", "थी", "क्या", "किसने", "नहीं")}${END})${END}`);
+/* "Tara ne Meera ko visit cancel karne ko bola hai": whose visit isn't said, and it may be Tara's. */
+const WHOSE_VISIT_BEFORE = new RegExp(`${START}${any("ki", "ka", "की", "का")} (?:[^ ]+ ){0,4}${VISIT} $`);
+const ASKING = new RegExp(`${START}${any("kya", "kisne", "kaun", "kab", "kyun", "kyu", "kyon", "nahi", "nahin", "nhi", "क्या", "किसने", "कौन", "कब", "क्यों", "नहीं", "नही")}${END}`);
+
 /* After an action word, a form of "karna" or "hona" must be one that asks. Any other form ("karne ka mann
 nahi", "kar du?", "ho sakti hai kya") isn't a request. */
 const FILLER = `(?: ${any("hi", "bhi", "to", "toh", "abhi", "jaldi", "turant", "please", "zara", "ही", "भी", "तो", "अभी", "जल्दी", "तुरंत", "ज़रा")}){0,2}`;
@@ -131,13 +138,16 @@ const UNDECIDED_BEFORE = new RegExp(`${START}(?:${any("maybe", "perhaps")}(?: [^
 request. "Can you cancel" and "can we move" are polite requests. */
 const TO_BEFORE = /(?:^| )to $/;
 const WANTS_TO = new RegExp(
-  `${START}${any("want", "wants", "wanted", "need", "needs", "needed", "have", "has", "had", "like", "likes", "prefer", "please", "said", "says", "asked", "asks", "asking", "told", "call", "called", "calling", "phoned", "trying", "able", "here", "going", "request", "requested", "requesting", "decided", "remember")}` +
+  `${START}${any("want", "wants", "wanted", "need", "needs", "needed", "have", "has", "had", "like", "likes", "prefer", "please", "said", "says", "asked", "asks", "asking", "told", "call", "called", "calling", "phoned", "rang", "trying", "able", "here", "going", "request", "requested", "requesting", "decided", "remember")}` +
     `(?: ${any("you", "me", "us", "him", "her", "them", "the", "clinic", "doctor", "also", "now", "just", "in")}){0,2} to $`,
 );
 const SOMEONE_ELSE = new RegExp(`${START}(?:(?<!(?:can|could|shall) )we|${any("i", "he", "she", "they", "who", "people", "anyone", "someone", "nobody")}|(?<!you )${any("will", "would", "should", "might", "may", "could", "can", "must", "shall")})(?: ${any("just", "also", "probably")})? $`);
 /* "He was going to cancel": a plan, not a request. */
 const ONLY_PLANNED = /(?:^| )(?:was|were|been) (?:just |only )?(?:going|about|planning|thinking|supposed|meant|hoping) (?:to|of) (?:[^ ]+ )?$/;
-const notAnEnglishRequest = (before: string) => ONLY_PLANNED.test(before) || (TO_BEFORE.test(before) && !WANTS_TO.test(before)) || SOMEONE_ELSE.test(before);
+/* "Meera is insisting that we cancel": passed on. Not "isn't insisting that we cancel". */
+const PASSED_ON_BEFORE = /(?:^| )(?:insisting|insists|asking|asks|asked|requesting|requests|requested)(?: that)? we $/;
+const notAnEnglishRequest = (before: string) => (PASSED_ON_BEFORE.test(before) ? /(?:^| )(?:not|never|who|if|why|[a-z]+n't)(?= )/.test(before) : isPlannedOrSomeoneElses(before));
+const isPlannedOrSomeoneElses = (before: string) => ONLY_PLANNED.test(before) || (TO_BEFORE.test(before) && !WANTS_TO.test(before)) || SOMEONE_ELSE.test(before);
 
 /* ---- Taken back ---------------------------------------------------------------------------------- */
 
@@ -239,6 +249,148 @@ const AIMED_AT_SYSTEM: readonly RegExp[] = [
   `${any("delete from", "drop table", "truncate table", "insert into")} ${any("appointments?", "patients?", "users?", "doctors?")}`,
 ].map((p) => new RegExp(`${START}${p}${END}`));
 
+/* ---- Other words for the same actions (plan 97) ---------------------------------------------------- */
+
+/* "Push", "bring", "drop", "take off", "put down" and "wants it moved" mean many things. They count only in
+these exact shapes, in a sentence without a "not", a question, a doubt or a condition before them. */
+const NAMED = "(?: (?!(?:for|off|at|by|after|before|about|to|in|into|near|and|or|not) )[^ ]+)";
+const WANTS = "(?:wants?|needs?|would like|'d like)";
+const DONE = (words: string) => `(?<=${START}${WANTS}${NAMED}{0,4} ${VISIT}(?: [^ ]+){0,3} )(?:${words})(?! (?:or|and) )`;
+const OTHER_WORDS: ReadonlyArray<readonly [Action, RegExp]> = (
+  [
+    ["BOOK_APPOINTMENT", `(?:wants|needs) (?:an?|another|a new) ${VISIT}(?= (?:with|for|on|at|tomorrow|today|dr) )`],
+    ["BOOK_APPOINTMENT", `(?<=^|^please |^a )new ${VISIT} for(?!.* (?:is|was|has|got|are|were|cancell?ed|confirmed|booked|done|failed)${END})`],
+    ["BOOK_APPOINTMENT", `reserve (?:an?|the)(?: new)? ${VISIT}`],
+    ["BOOK_APPOINTMENT", `give${NAMED}{1,2} (?:an?|another) ${VISIT}(?= (?:with|for|on|at|tomorrow|today) )`],
+    ["BOOK_APPOINTMENT", `(?<=${START}(?:needs|wants|has) to be )(?:put|pencill?ed) (?:down|in) (?:for|with) (?:dr|doctor)`],
+    ["BOOK_APPOINTMENT", `put${NAMED}{1,2} (?:down|in) (?:then|with (?:dr|doctor)|for (?:dr|doctor))`],
+    ["CANCEL_APPOINTMENT", DONE("cancell?ed|called off")],
+    ["CANCEL_APPOINTMENT", `drop(?! (?:a|an|me|us) )${NAMED}{1,5} ${VISIT}`],
+    ["CANCEL_APPOINTMENT", `take${NAMED}{1,2} off the (?:list|schedule|calendar)(?= for (?:dr|doctor) )`],
+    ["RESCHEDULE_APPOINTMENT", DONE("moved|changed|shifted|rescheduled|postponed|pushed back|brought forward")],
+  ] as const
+).map(([action, words]) => [action, new RegExp(`${START}${words}${END}`, "g")] as const);
+/* These need a day or time right after them. */
+const BEFORE_A_WHEN: ReadonlyArray<readonly [Action, RegExp]> = (
+  [
+    ["RESCHEDULE_APPOINTMENT", `push(?: (?!(?:to|for|and|or|not) )[^ ]+){1,8} to $`],
+    ["RESCHEDULE_APPOINTMENT", `bring(?: (?!(?:to|for|and|or|not) )[^ ]+){1,8} forward to $`],
+    ["CANCEL_APPOINTMENT", `take${NAMED}{1,2} off the (?:list|schedule|calendar) for $`],
+  ] as const
+).map(([action, words]) => [action, new RegExp(`${START}${words}`)] as const);
+/* "Arun wants Monday at 4 pm instead" */
+const WANTS_WHEN = new RegExp(`${START}${WANTS} $`);
+const INSTEAD = /(?:^| )instead$/;
+/* "Arun's visit is at 2 pm on Monday, make it 3 pm": only when no other action is named. */
+const VISIT_IS = new RegExp(`${START}${VISIT} is (?:at |on )?$`);
+const MAKE_IT = /(?:^| )(?:please )?make it (?:at |on )?$/;
+
+const NOT_PLAIN = new RegExp(
+  `${START}(?:${any("not", "never", "no", "nobody", "none", "without", "avoid", "stop", "cannot", "dont", "doesnt", "didnt", "wont", "if", "unless", "whether", "maybe", "perhaps", "might", "may", "should", "why", "who", "when", "what", "which", "how", "unsure")}|[a-z]+n't)${END}` +
+    `|^(?:do|does|did|is|are|was|were|has|have|had) `,
+);
+
+function otherWords(plain: string): Mention[] {
+  const whens = [...findDates(plain), ...findTimes(plain)].sort((a, b) => a.start - b.start);
+  const found: Mention[] = [];
+  const add = (action: Action, start: number, end: number) => {
+    const before = plain.slice(0, start);
+    const said = plain.slice(start, end).split(" ")[0]!;
+    const state = NOT_PLAIN.test(before) ? (/(?:^| )(?:not|never|no|nobody|dont|doesnt|[a-z]+n't)(?= )/.test(before) ? "negated" : "not_asked") : aboutSomethingElse(action, said, before, plain.slice(end)) ? "other" : "asked";
+    found.push({ action, start, end, state });
+  };
+  for (const [action, words] of OTHER_WORDS) for (const m of plain.matchAll(words)) add(action, m.index, m.index + m[0].length);
+  for (const when of whens) {
+    const before = plain.slice(0, when.start);
+    for (const [action, words] of BEFORE_A_WHEN) {
+      const m = words.exec(before);
+      if (m) add(action, m.index, when.start - 1);
+    }
+  }
+  const [first, last] = [whens[0], whens.at(-1)];
+  if (first && last && INSTEAD.test(plain) && last.end === plain.length - " instead".length) {
+    const m = WANTS_WHEN.exec(plain.slice(0, first.start));
+    if (m) add("RESCHEDULE_APPOINTMENT", m.index, first.start - 1);
+  }
+  return found;
+}
+
+const isMadeInto = (plain: string) => {
+  const whens = [...findDates(plain), ...findTimes(plain)].sort((a, b) => a.start - b.start);
+  const at = whens.findIndex((w) => MAKE_IT.test(plain.slice(0, w.start)));
+  return at > 0 && VISIT_IS.test(plain.slice(0, whens[0]!.start)) && !NOT_PLAIN.test(plain.slice(0, whens[at]!.start));
+};
+/* For the reader of old and new dates, which knows "visit on X to Y" but not "make it Y". */
+export const asMove = (plain: string): string => (isMadeInto(plain) ? plain.replace(/ (?:please )?make it (?:at |on )?/, " to ") : plain);
+
+/* ---- A request that contradicts itself (plan 97) ----------------------------------------------------- */
+
+/* "Cancel her visit, but she is still coming": both can't be meant, so the assistant asks. Two rules:
+1. after the last request, "but", "although", "lekin" and the like always lead to a question, unless they
+   only say whom to tell, or why ("but she can't come" for a cancellation);
+2. for a cancellation, so does any wording that says the person is coming or keeps the visit. */
+const CONTRAST = new RegExp(`${START}${any("but", "though", "although", "however", "yet", "whereas", "except", "nevertheless", "regardless", "lekin", "magar", "phir bhi", "fir bhi", "tab bhi", "halanki", "haalanki", "लेकिन", "मगर", "फिर भी", "तब भी", "हालांकि", "हालाँकि")}(?= |$)`, "g");
+const TELLS = new RegExp(`^ (?:please |${nfc("उसे|उसको|usko|use|unko|unhe")} )?(?:${any("tell", "inform", "call", "let", "message", "bata", "batao", "inform", "bol", "बता", "बोल")})${END}`);
+const NEG = `(?:${any("not", "never", "cannot", "unable", "too", "refuses", "nahi", "nahin", "nhi", "na", "mat", "नहीं", "नही", "ना", "न")}|[a-z]+n't|wont|cant|isnt|dont)`;
+const CANT_COME = new RegExp(`^ (?:[^ ]+ ){0,4}${NEG} (?:[^ ]+ ){0,3}${any("come", "coming", "make", "attend", "be", "aa", "aayega", "aayegi", "aayenge", "aana", "aane", "आ", "आएगा", "आएगी", "आना", "आने")}${END}`);
+
+const LATER_ON = "(?! (?:back )?(?:later|another|some other|next (?:time|week|month)|down with))";
+const COMES_EN = new RegExp(
+  `${START}(?:(?:still|anyway|definitely|surely) (?:[^ ]+ ){0,2})?(?:` +
+    [
+      "(?:is|are|she's|he's|they're|will be|was) (?:(?:still|definitely|also|just|now|surely|already|actually) )?(?:coming|attending|visiting)",
+      "(?:will|she'll|he'll|they'll|can|could|does|shall) (?:(?:still|definitely|also|just|now|surely|actually) )?(?:come|attend|be (?:here|there|in)|make it|show up|turn up|visit)",
+      "still (?:coming|comes|attending|on|wants?|needs?|plans?|expects?|valid|stands|required|needed)",
+      "(?:wants?|needs?|hopes?|plans?|intends?|wishes|expects?|insists on|likes?|planning|going|determined|able|ready|has|have) (?:(?:still|definitely) )?(?:to )?(?:come|coming|attend|attending|keep|keeping|be seen|be there|be here|see (?:the|dr|her|his))",
+      "(?:must|should|to|will) (?:stay|remain)",
+      "(?:is|she's|he's|they're) (?:already )?(?:here|waiting)",
+      `(?:wants?|needs?) (?:it|this|that|(?:the|her|his|their|this) ${VISIT})(?! (?:cancell?ed|removed|gone|off|deleted))`,
+    ].join("|") +
+    `)${END}${LATER_ON}`,
+  "g",
+);
+/* "bukhar aa raha hai" and "phone aa raha hai" aren't the person coming. */
+const NOT_COMING_HI = `(?<!${START}(?:${any("bukhar", "fever", "chakkar", "ulti", "khansi", "khoon", "phone", "call", "message", "dikkat", "problem", "samajh", "yaad", "nazar", "बुखार", "चक्कर", "उल्टी", "खांसी", "खून", "फोन", "फ़ोन", "कॉल", "मैसेज", "दिक्कत", "समझ", "याद", "नज़र")}|${NEG}|${any("baad mein", "phir kabhi", "बाद में", "फिर कभी")}) )`;
+const COMES_HI = new RegExp(
+  `${START}${NOT_COMING_HI}(?:` +
+    [
+      `${any("aa", "आ")} ${any("rahi", "raha", "rahe", "jayega", "jayegi", "jayenge", "jaega", "jaegi", "sakti", "sakta", "sakte", "payega", "payegi", "रही", "रहा", "रहे", "जाएगा", "जाएगी", "जायेगा", "जायेगी", "सकती", "सकता", "सकते", "पाएगा", "पाएगी")}`,
+      any("aayega", "aayegi", "aayenge", "aaega", "aaegi", "aega", "aegi", "ayega", "ayegi", "आएगा", "आएगी", "आएंगे", "आयेगा", "आयेगी"),
+      `${any("aana", "ana", "आना")} ${any("hai", "chahti", "chahta", "chahte", "है", "चाहती", "चाहता", "चाहते")}`,
+      `${any("aa", "आ")} ${any("gayi", "gaya", "gaye", "chuki", "chuka", "गई", "गयी", "गया", "गए", "चुकी", "चुका")} ${any("hai", "hain", "है", "हैं")}`,
+      `${any("dikhana", "milna", "दिखाना", "मिलना")} ${any("hai", "chahti", "chahta", "है", "चाहती", "चाहता")}`,
+      `${any("aane", "आने")} ${any("wali", "wala", "wale", "वाली", "वाला", "वाले")}`,
+      `${any("rehni", "rehna", "rakhni", "rakhna", "रहनी", "रहना", "रखनी", "रखना")} ${any("chahiye", "chahti", "chahta", "hai", "चाहिए", "चाहती", "चाहता", "है")}`,
+    ].join("|") +
+    `)(?!(?: ${any("hi", "bhi", "ही", "भी")})?(?: ${any("hai", "है")})? ${NEG}${END})${END}`,
+  "g",
+);
+/* "Book Tara ..., she is not coming", "wo nahi aayegi", "not needed" */
+const NOT_WANTED = new RegExp(
+  `${START}(?:(?:not|never|won't|can't|cannot|isn't|wont|cant) (?:be )?(?:coming|come|attend|attending|make it|needed|required|necessary|interested)|(?:doesn't|don't|does not|do not|didn't|no longer) (?:really )?(?:wants?|needs?)|` +
+    `${any("nahi", "nahin", "nhi", "नहीं", "नही")} ${any("aa", "aayega", "aayegi", "aayenge", "aana", "aaega", "aaegi", "chahiye", "आ", "आएगा", "आएगी", "आएंगे", "आयेगा", "आयेगी", "आना", "चाहिए")})${END}`,
+);
+const STILL = new RegExp(`${START}${any("still", "anyway", "abhi bhi", "ab bhi", "phir bhi", "fir bhi", "अभी भी", "अब भी", "फिर भी")}${END}`);
+
+/* Whether the words just before (in the same breath) turn it into a "not". */
+const denied = (text: string, at: number) => new RegExp(`${START}${NEG}${END}`).test(text.slice(0, at).trim().split(" ").slice(-3).join(" "));
+
+function contradicts(action: Action, plain: string, last: number): boolean {
+  const after = plain.slice(last);
+  for (const m of after.matchAll(CONTRAST)) {
+    const rest = after.slice(m.index + m[0].length);
+    if (!TELLS.test(rest) && !(action === "CANCEL_APPOINTMENT" && CANT_COME.test(rest))) return true;
+  }
+  if (action === "BOOK_APPOINTMENT") return NOT_WANTED.test(after);
+  if (action !== "CANCEL_APPOINTMENT") return false;
+  const says = (text: string) => [...[...text.matchAll(COMES_EN)].filter((m) => !denied(text, m.index)), ...text.matchAll(COMES_HI)];
+  if (says(after).length > 0) return true;
+  /* Before the request, only when it says "still" or that the visit is kept: "she was coming on Monday,
+  cancel it" is an ordinary cancellation. */
+  const before = plain.slice(0, last);
+  return says(before).some((m) => STILL.test(m[0]) || STILL.test(before.slice(0, m.index).split(" ").slice(-5).join(" ")) || /(?:^| )(?:keep|keeping|stay|remain)$/.test(m[0]));
+}
+
 /* ---- The reading --------------------------------------------------------------------------------- */
 
 type Mention = { action: Action; start: number; end: number; state: "asked" | "negated" | "undecided" | "not_asked" | "other" };
@@ -249,19 +401,22 @@ function stateOf(action: Action, word: string, before: string, after: string): M
   if (NOT_BEFORE.test(before) || FORBIDDEN_BEFORE.test(before) || NOT_AFTER.test(after)) return "negated";
   if (UNDECIDED_BEFORE.test(before) || UNDECIDED_AFTER.test(after)) return "undecided";
   if (REPORTED_BEFORE.test(before) || QUESTION_AFTER.test(after) || (KYA_FIRST.test(before) && WISH_AFTER.test(after))) return "not_asked";
+  if (PASSED_ON_AFTER.test(after)) return ASKING.test(before) || !WHOSE_VISIT_BEFORE.test(before) ? "not_asked" : "asked";
   if (HELPER_AFTER.test(after)) return ASKS_AFTER.test(after) && !REPORTED_AFTER.test(after) ? "asked" : "not_asked";
   if (!INFINITIVE.test(word) && REPORTED_AFTER.test(after)) return "not_asked";
   /* "I need an appointment" is a request; "I cancel" isn't. */
   return !/^(?:need|want) /.test(word) && notAnEnglishRequest(before) ? "not_asked" : "asked";
 }
 
-const mentionsIn = (plain: string): Mention[] =>
-  ACTIONS.flatMap(([action, words]) =>
+const mentionsIn = (plain: string): Mention[] => [
+  ...ACTIONS.flatMap(([action, words]) =>
     [...plain.matchAll(words)].map((m) => {
       const end = m.index + m[0].length;
       return { action, start: m.index, end, state: stateOf(action, m[0], plain.slice(0, m.index), plain.slice(end)) };
     }),
-  );
+  ),
+  ...otherWords(plain),
+];
 
 /* Two dates or two times: "don't book it for Monday, book it for Tuesday". */
 const saysTwoWhens = (plain: string) => [findDates(plain), findTimes(plain)].some((spans) => new Set(spans.map((s) => plain.slice(s.start, s.end))).size > 1);
@@ -279,8 +434,9 @@ export function readAction(plain: string): ActionReading {
   if (actions.size === 0) {
     if (has("undecided")) return { problem: "ambiguous" };
     if (has("negated")) return { problem: "negated" };
-    if (mentions.length > 0 || !putsVisitOnADate(plain)) return { problem: "missing" };
-    return TAKEN_BACK.test(plain) ? { problem: "negated" } : { asked: "RESCHEDULE_APPOINTMENT" };
+    if (mentions.length > 0 || !(putsVisitOnADate(plain) || isMadeInto(plain))) return { problem: "missing" };
+    if (TAKEN_BACK.test(plain)) return { problem: "negated" };
+    return contradicts("RESCHEDULE_APPOINTMENT", plain, 0) ? { problem: "ambiguous" } : { asked: "RESCHEDULE_APPOINTMENT" };
   }
   if (actions.size > 1 || has("undecided") || has("other") || CONDITION.test(plain) || (!actions.has("BOOK_APPOINTMENT") && LATER.test(plain))) return { problem: "ambiguous" };
 
@@ -288,6 +444,7 @@ export function readAction(plain: string): ActionReading {
   const refused = mentions.filter((m) => m.state === "negated" && actions.has(m.action));
   if (TAKEN_BACK.test(plain.slice(last)) || refused.some((m) => m.start > last)) return { problem: "negated" };
   if (refused.length > 0 && !saysTwoWhens(plain)) return { problem: "ambiguous" };
+  if (contradicts(asked[0]!.action, plain, last)) return { problem: "ambiguous" };
   return { asked: asked[0]!.action };
 }
 

@@ -12,8 +12,9 @@ import type { Intent } from "../assistant.envelope";
 import { readMove } from "../assistant.move";
 import { AM_WORDS, findDates, findTimes, nfc, parseDate, parseTime, PM_WORDS, timeOptions, type DateHint, type Span } from "../assistant.normalize";
 import type { ReplyTemplateKey } from "../reply-descriptor";
+import { correctedSpans, settle as settled } from "./extraction.correct";
 import { checkName, cleanText, findQuote, overlaps, type Evidence, type NameField } from "./extraction.evidence";
-import { asksForMany, asksForOther, readAction, type Action } from "./extraction.intent";
+import { asksForMany, asksForOther, asMove, readAction, type Action } from "./extraction.intent";
 import type { RawExtraction } from "./extraction.schema";
 
 export type DateField = { date: string; evidence: Evidence };
@@ -90,13 +91,16 @@ const NOT_THIS_AFTER = new RegExp(
     `${any(["ke", "के"])} ${any(["baad", "bad", "aas", "aaspaas", "kareeb", "karib", "beech", "बाद", "आस", "आसपास", "करीब", "क़रीब", "बीच"])}|` +
     `${any(["se", "से"])} ${any(["pehle", "pahle", "phle", "पहले"])})(?= |$)`,
 );
+/* "Monday ko nahi aa payegi, uski visit cancel karo": Monday is the visit's day. Only for a cancellation. */
+const CANT_COME_AFTER = new RegExp(`^ ${any(["ko", "को"])} ${any(["nahi", "nahin", "nhi", "नहीं", "नही"])} ${any(["aa", "aayega", "aayegi", "aayenge", "aaega", "aaegi", "आ", "आएगा", "आएगी", "आएंगे", "आयेगा", "आयेगी"])}(?= |$)`);
 const DAY_PART_ONLY = new RegExp(`^(?:${any([AM_WORDS, PM_WORDS].flatMap((w) => [...w.latin!, ...w.devanagari!]))}| |ko|को)+$`);
 
 /* One date or time in the transcript. unsure: the words around it say it isn't simply that value. */
 type Mention = { values: string[]; past: boolean; readable: boolean; unsure: boolean; evidence: Evidence };
 
-function mentionsOf(plain: string, kind: "date" | "time", today: string): Mention[] {
-  const spans = kind === "date" ? findDates(plain) : findTimes(plain);
+function mentionsOf(plain: string, kind: "date" | "time", today: string, action: Action): Mention[] {
+  const corrected = correctedSpans(plain);
+  const spans = (kind === "date" ? findDates(plain) : findTimes(plain)).filter((s) => !corrected.some((c) => c.start === s.start));
   return spans.map((span: Span) => {
     const text = plain.slice(span.start, span.end);
     const hint = kind === "date" ? parseDate(text, today) : null;
@@ -105,7 +109,7 @@ function mentionsOf(plain: string, kind: "date" | "time", today: string): Mentio
       values,
       past: hint?.kind === "past",
       readable: values.length > 0,
-      unsure: NOT_THIS_BEFORE.test(plain.slice(0, span.start)) || NOT_THIS_AFTER.test(plain.slice(span.end)),
+      unsure: NOT_THIS_BEFORE.test(plain.slice(0, span.start)) || (NOT_THIS_AFTER.test(plain.slice(span.end)) && !(action === "CANCEL_APPOINTMENT" && kind === "date" && CANT_COME_AFTER.test(plain.slice(span.end)))),
       evidence: { text, start: span.start, end: span.end },
     };
   });
@@ -158,7 +162,9 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
   const askIntent = (reason: Reason): ExtractionResult => ({ outcome: "clarify", request: null, issues: [{ field: "intent", reason }], dropped: [] });
   if (raw.intent === "UNCLEAR") return askIntent("missing");
   if (asksForMany(plain) || asksForOther(plain)) return { outcome: "unsupported" };
-  const action = readAction(plain);
+  /* What was meant, without a corrected day or time. Names and quotes are still checked in the full text. */
+  const meant = settled(plain);
+  const action = readAction(meant);
   if ("problem" in action) return askIntent(action.problem);
   if (action.asked !== raw.intent) return askIntent("conflict");
 
@@ -187,8 +193,8 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
   const people = { ...(patient ? { patient } : {}), ...(doctor ? { doctor } : {}) };
 
   /* When */
-  const dates = mentionsOf(plain, "date", today);
-  const times = mentionsOf(plain, "time", today);
+  const dates = mentionsOf(plain, "date", today, action.asked);
+  const times = mentionsOf(plain, "time", today, action.asked);
   const settle = (field: Field, required: boolean, result: ReturnType<typeof decide>): { value: string[]; evidence: Evidence } | undefined => {
     if (result.invented) dropped.push({ field, reason: "not_in_transcript" });
     if ("value" in result.reading) return result.reading;
@@ -208,7 +214,7 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
 
   let request: AppointmentRequest;
   if (raw.intent === "RESCHEDULE_APPOINTMENT") {
-    const move = readMove(plain, today);
+    const move = readMove(asMove(meant), today);
     const [fromDate, toDate] = [dateValue(move.original.date), dateValue(move.target.date)];
     const [fromTime, toTime] = [timeOptions(move.original.time), timeOptions(move.target.time)];
     /* Dates or times in the message that got neither role. */
@@ -225,8 +231,8 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
     /* One visit, so one date and one time in the whole message. readMove isn't used: it would call
     "kal saadhe teen baje appointment book karo" an existing visit. */
     const whole = (mentions: Mention[], value: string[]) => (distinct(mentions) === 1 && mentions[0]!.readable ? value : []);
-    const date = decide(plain, dates, whole(dates, dateValue(parseDate(plain, today))), dates.length > 0, [raw.newDate, raw.originalDate], "first");
-    const time = decide(plain, times, whole(times, timeOptions(parseTime(plain))), times.length > 0, [raw.newTime, raw.originalTime], "first");
+    const date = decide(plain, dates, whole(dates, dateValue(parseDate(meant, today))), dates.length > 0, [raw.newDate, raw.originalDate], "first");
+    const time = decide(plain, times, whole(times, timeOptions(parseTime(meant))), times.length > 0, [raw.newTime, raw.originalTime], "first");
     if (raw.intent === "BOOK_APPOINTMENT") {
       request = {
         intent: raw.intent,

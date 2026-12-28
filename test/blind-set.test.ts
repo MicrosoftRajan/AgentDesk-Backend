@@ -1,5 +1,7 @@
 /* Plan 94: the checker for blind sentences somebody else writes. It must never print one. */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { LANGS } from "../eval/extraction/case.schema";
 import { COLUMNS, SITUATIONS, checkRows, overlap, parseCsv, template } from "../scripts/blind-set";
@@ -51,5 +53,14 @@ describe("blind sentences (plan 94)", () => {
   it("overlap", () => {
     assert.equal(overlap(new Set(["a", "b"]), new Set(["a", "b"])), 1);
     assert.equal(overlap(new Set(["a"]), new Set(["b"])), 0);
+  });
+  it("English only (plan 97): 100 rows with the same mix, and no other language", () => {
+    assert.equal(readFileSync(path.join(__dirname, "../eval/extraction/blind/blind-template-english.csv"), "utf8"), template(true));
+    const rows = parseCsv(template(true)).slice(1);
+    assert.equal(rows.length, 100);
+    assert.ok(rows.every((r) => r[0] === "en"));
+    const problems = checkRows([HEADER, row(BOOK), row({ ...BOOK, language: "hinglish", sentence: "Zubin ko kal Dr Iyer 4 pm wala slot dena, tomorrow" })].join("\n"), [], true).problems;
+    assert.ok(problems.includes("sentence 2: the language must be en") && problems.includes("only 2 good sentences: 100 are needed"));
+    assert.ok(!problems.some((p) => p.startsWith("hi:")));
   });
 });

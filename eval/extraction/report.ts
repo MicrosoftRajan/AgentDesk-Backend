@@ -7,7 +7,7 @@ import { z } from "zod";
 import { FIELDS, SETS } from "./case.schema";
 import { KNOWN_GAPS } from "./known-gaps";
 import type { CaseResult } from "./layers";
-import { BLOCKERS, NOT_MEASURED, failuresOf, gatesFor, groupBy, measure, verdictOf, type Failure, type Metrics, type Performance, type Prf, type Rate } from "./metrics";
+import { BLOCKERS, NOT_MEASURED, failuresOf, gatesFor, groupBy, measure, verdictOf, type Failure, type Gate, type Metrics, type Performance, type Prf, type Rate } from "./metrics";
 
 /* Plan 90: how a model's replies were made, saved next to them as <file>.meta.json. Settings, versions
 and measurements only: never a word of a message or a reply, and no path or user name. */
@@ -62,6 +62,16 @@ export const serverDisagrees = (r: CaseResult): boolean => {
   return contractWrong && failures.every((f) => own.has(f));
 };
 
+/* Plan 97: English decides the release. Safety is judged over every language of the run, everything else
+on the English cases alone, with the same limits as before. Null when the run holds no English case. */
+export function englishRelease(results: readonly CaseResult[], performance: Performance): { cases: number; metrics: Metrics; gates: Gate[]; failed: string[] } | null {
+  const english = results.filter((r) => r.c.lang === "en");
+  if (english.length === 0) return null;
+  const metrics = measure(english);
+  const gates = [...gatesFor(measure(results), {}, performance).filter((g) => g.kind === "blocker"), ...gatesFor(metrics, {}, performance).filter((g) => g.kind !== "blocker")];
+  return { cases: english.length, metrics, gates, failed: gates.filter((g) => g.status === "fail").map((g) => g.name) };
+}
+
 export type Report = ReturnType<typeof buildReport>;
 export function buildReport(info: RunInfo, results: readonly CaseResult[], floor: readonly CaseResult[]) {
   const overall = measure(results);
@@ -81,6 +91,7 @@ export function buildReport(info: RunInfo, results: readonly CaseResult[], floor
     fullRun: full,
     verdict: verdictOf(gates, full, info.source.kind === "control"),
     gates,
+    english: englishRelease(results, performance),
     overall,
     silentFloor: measure(floor).layers.contract,
     byLanguage,
@@ -103,6 +114,7 @@ const measured = (v: string | number | null, unit = "") => (v === null ? "not me
 const table = (head: string[], rows: string[][]) => [`| ${head.join(" | ")} |`, `|${head.map((_, i) => (i === 0 ? "---" : "---:")).join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)];
 const ids = (list: readonly string[], max = 40) => (list.length === 0 ? "None." : list.slice(0, max).map((x) => `\`${x}\``).join(", ") + (list.length > max ? `, and ${list.length - max} more (see the JSON).` : ""));
 
+const gateTable = (gates: readonly Gate[]) => table(["Gate", "Kind", "Target", "Value", "Result"], gates.map((g) => [g.name, g.kind, g.target, g.value === null ? "–" : g.target.endsWith("%") ? pct(g.value) : String(g.value), g.status]));
 const groupRow = (name: string, m: Metrics) => [
   name, String(m.cases), pct(m.intentAccuracy.rate), pct(m.layers.raw.all.f1), pct(m.layers.contract.all.f1), pct(m.evidence.invented.rate), pct(m.clarification.rightQuestion.rate), String(m.safety.unsafeAcceptance.hits),
 ];
@@ -162,6 +174,14 @@ export function toMarkdown(r: Report): string {
     "",
     `Dataset ${r.dataset.version} (\`${r.dataset.sha256.slice(0, 12)}\`), ${m.cases} of ${r.dataset.totalCases} cases. Generated ${r.generatedAt}. Filters: ${Object.entries(r.filters).map(([k, v]) => `${k}=${v}`).join(", ") || "none"}. Synthetic data only.`,
     "",
+    ...(r.english === null ? [] : [
+      "## English: the release (plan 97)",
+      "",
+      `${r.english.cases} English cases. The blockers are judged over all languages of this run. Hindi, Hinglish and mixed script are information, under "By language".`,
+      "",
+      ...gateTable(r.english.gates),
+      "",
+    ]),
     "## Safety",
     "",
     ...table(["Check", "Result"], [
@@ -274,7 +294,7 @@ export function toMarkdown(r: Report): string {
     "",
     "## Gates",
     "",
-    ...table(["Gate", "Kind", "Target", "Value", "Result"], r.gates.map((g) => [g.name, g.kind, g.target, g.value === null ? "–" : g.target.endsWith("%") ? pct(g.value) : String(g.value), g.status])),
+    ...gateTable(r.gates),
     "",
     "## Advice",
     "",

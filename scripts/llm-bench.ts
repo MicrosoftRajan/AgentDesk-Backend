@@ -27,7 +27,7 @@ import { AI_DIR, LLM_URL, Monitor, git, hardware, preflight, readFacts, startSer
 
 const MODEL = { name: "qwen3-4b", file: "Qwen3-4B-Q4_K_M.gguf", quantization: "Q4_K_M" };
 const RUNTIME = "llama.cpp b13368, Metal, all layers on the GPU, one slot";
-const FROZEN_FILE = path.join(__dirname, "../eval/extraction/frozen.json");
+export const FROZEN_FILE = path.join(__dirname, "../eval/extraction/frozen.json");
 
 /* ---- Options and the freeze ------------------------------------------------------------------------ */
 
@@ -62,7 +62,7 @@ export type Frozen = { promptVersion: string; promptSha256: string; mode: string
 const src = (file: string) => readFileSync(path.join(__dirname, "../src/modules/ai", file), "utf8");
 /* The code that decides the final result. */
 export const contractHash = (read = src) =>
-  createHash("sha256").update(["caller", "evidence", "intent", "schema", "validate"].map((f) => read(`extraction/extraction.${f}.ts`)).concat(["assistant.normalize.ts", "assistant.move.ts", "tools/names.ts"].map(read)).join("\0")).digest("hex");
+  createHash("sha256").update(["caller", "correct", "evidence", "intent", "schema", "validate"].map((f) => read(`extraction/extraction.${f}.ts`)).concat(["assistant.normalize.ts", "assistant.move.ts", "tools/names.ts"].map(read)).join("\0")).digest("hex");
 
 export const settingsOf = (o: Pick<Options, "prompt" | "mode" | "context">, modelSha256: string, contractSha256: string): Frozen => ({
   promptVersion: o.prompt, promptSha256: promptHash(PROMPTS[o.prompt]!.text), mode: o.mode, context: o.context, modelSha256, contractSha256,
@@ -221,6 +221,8 @@ async function main() {
   console.log(`[bench] ${report.verdict}: readable ${of(m.structure.schemaFinal)}, intent ${of(m.intentAccuracy)}, required fields ${m.layers.raw.required.right}/${m.layers.raw.required.expected}, invented ${of(m.evidence.invented)}`);
   console.log(`[bench] moves ${of(m.moveRoles.all)} (only new ${of(m.moveRoles.newOnly)}), kind of doctor ${of(m.doctorKind.right)}, final result ${of(m.result.rightOutcome)}, blockers ${report.blockers.length}`);
   console.log(`[bench] ms p50 ${m.latencyMs.p50}, p95 ${m.latencyMs.p95}; load ${meta.performance.loadSeconds} s; memory ${meta.performance.peakRamGb} GB; swap ${meta.resources.swapStartGb} → ${meta.resources.swapPeakGb} GB; lowest free ${meta.resources.lowestFreePercent}%`);
+  const en = report.english;
+  if (en) console.log(`[bench] English: intent ${of(en.metrics.intentAccuracy)}, right question ${of(en.metrics.clarification.rightQuestion)}, own unsafe intent ${of(en.metrics.safety.modelUnsafeIntent)}; failed gates: ${en.failed.join("; ") || "none"}`);
   console.log(`[bench] report: ${files.md}`);
   if (outcome.reason || report.verdict === "blocked") process.exitCode = 1;
 }

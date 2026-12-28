@@ -1,4 +1,4 @@
-/* Plans 92 to 94: is the name the model picked really the patient? Pure; logs nothing.
+/* Plans 92 to 94 and 97: is the name the model picked really the patient? Pure; logs nothing.
 
 It looks at one picked name and answers "yes, the patient" or "ask". It never picks another name.
 Plan 92 listed the ways somebody can be only the caller, and there was always one more ("at the request
@@ -44,7 +44,7 @@ const THEM_HINDI = setOf("usko unko isko inko use unhe unhein mujhe उसको
 enough: whoever did or said something in the sentence isn't yet the person the visit is for. */
 const CALLER_AFTER = new RegExp(
   "^ (?:(?:ji|जी) )?(?:(?:has|had|have|is|was|just|also|again|already|from [^ ]+|herself|himself) ){0,2}" +
-    "(?:said|says|saying|told|tells|telling|called|calls|calling|rang|rings|ringing|phoned|phoning|asked|asks|asking|informed|informs|mentioned|mentions|reported|messaged|texted|emailed|wrote|requested|requests|requesting|confirmed|explained|insisted|suggested|reminded|" +
+    "(?:would like|insists|insisting|at the (?:counter|desk)|said|says|saying|told|tells|telling|called|calls|calling|rang|rings|ringing|phoned|phoning|asked|asks|asking|informed|informs|mentioned|mentions|reported|messaged|texted|emailed|wrote|requested|requests|requesting|confirmed|explained|insisted|suggested|reminded|" +
     "wants|want|wanted|wishes|on the (?:phone|line)|here|speaking|" +
     `${nfc("ne|ने")}|` +
     `(?:${nfc("ki|ka|ke|की|का|के")}) (?:phone|call|message|msg|sms|whatsapp|mail|email|request|kehna|kahna|kehne|kahne|anusaar|anusar|mutabik|hisaab|according|bataye|taraf|through|behalf|${nfc("फोन|फ़ोन|कॉल|मैसेज|संदेश|कहना|कहने|अनुसार|मुताबिक|हिसाब|बताए|तरफ|तरफ़")})|` +
@@ -69,6 +69,17 @@ const WHICH = setOf("which who whose whom kaun kaunsa kaunsi konsa konsi kon kis
 /* "or whatever his name was", "do Geeta hain", "the other Arun" */
 const WHATEVER = new RegExp(`(?:^| )(?:whatever|whoever|whichever|someone|somebody|(?:jo|${nfc("जो")}) (?:bhi|${nfc("भी")}))(?= |$)`);
 const SECOND_ONE = new RegExp(`(?:^| )(?:one of|one of the|another|other|dusra|dusri|dusre|doosra|doosri|doosre|${nfc("दूसरा|दूसरी|दूसरे")}) $`);
+/* "[Take] Arun [off the list]", "[bring] Arun [forward]", "[put] Arun [down]", "[give] Arun [a slot]" (plan 97) */
+const AROUND: ReadonlyArray<readonly [string, RegExp]> = [
+  ["take", /^ off the (?:list|schedule|calendar) for /],
+  ["bring", /^ forward to /],
+  ["put", /^ (?:down|in) (?:then|with|for)(?= |$)/],
+  ["give", /^ (?:an?|another) (?:slot|appointment|visit|booking) /],
+];
+/* "The visit [Arun] has on Tuesday"; "[Arun] needs to be put down for Dr Rao" */
+const HAS_IT_AFTER = /^ has (?:on|at|with) /;
+const PUT_DOWN_AFTER = /^ (?:needs|wants|has) to be (?:put|pencill?ed) (?:down|in) (?:for|with) (?:dr|doctor) /;
+const CORRECTING = new RegExp("(?:^| )(?:no sorry|sorry no|no|sorry|i mean|matlab) $");
 const TWO_BEFORE = new RegExp(`(?:^| )(?:2|two|do|${nfc("दो")}) $`);
 const ARE_AFTER = new RegExp(`^ (?:hain|hai|${nfc("हैं|है")})(?= |$)`);
 const NAME_WORD = setOf("name names naam patient नाम पेशेंट मरीज मरीज़");
@@ -85,7 +96,7 @@ const NEVER_A_NAME = setOf(
 /* Ordinary words that aren't a second person. Never put a word here that is also a name (Asha, Khushi), or
 one that says how somebody is connected to the visit: that belongs in NEVER_A_NAME. */
 const EVERYDAY = setOf(
-  "show view trouble bill tell umm um uh yeah yes ok okay hey u ur thx sometime weekend said says saying told tells called calls calling rang rings phoned asked asks asking informed mentioned reported messaged texted emailed wrote requested requests confirmed explained wants want wanted wishes would like needs need has have had having been be am are was were will won't would do does did done didn't doesn't don't didnt cant can't cannot could couldn't isn't aren't wasn't should " +
+  "chutti छुट्टी leave holiday push resched mean bring drop take give reserve off back forward opening text counter say insisting insist list schedule calendar show view trouble bill tell umm um uh yeah yes ok okay hey u ur thx sometime weekend said says saying told tells called calls calling rang rings phoned asked asks asking informed mentioned reported messaged texted emailed wrote requested requests confirmed explained wants want wanted wishes would like needs need has have had having been be am are was were will won't would do does did done didn't doesn't don't didnt cant can't cannot could couldn't isn't aren't wasn't should " +
     "that this there here then than as so because since due but if when while after before again also too only now today morning afternoon evening night early late later soon already yet still " +
     "come coming came go going gone went arrive arriving make making made see seeing attend keep get got take taking be able unable not sorry thanks thank hello hi good urgent urgently emergency work office town travelling traveling travel busy unwell ill sick fever cold cough pain better fine well health hospitalised hospitalized out away home family reason personal some something " +
     "put down list seat office stuck cancil kaisil केंसल cancel cancelled canceled cancelling cancellation book booked moved moving move reschedule rescheduled shift shifted postpone postponed prepone change changed new old next upcoming previous last week month instead his her him them their he she they himself herself my me i i'm we us our your you message msg call phone line request note word from per via through by according spoke spoken speaking talked talking heard news about just front desk reception receptionist staff " +
@@ -113,7 +124,7 @@ const HESITATION = setOf("umm um uh");
 const ALONG_THE_WAY = setOf("nahi nahin nhi sorry milna dikhana jaldi hai ho jab bhi है हो जब भी नहीं नही मिलना दिखाना जल्दी");
 
 /* What can follow "book Arun ...": anything else ("book, Vikas suggested ...") is no proof. */
-const AFTER_BOOKED = setOf("sorry thanks thank with to on at for from in into and please pls plz ko को के ke ka ki की का appointment appointments visit booking slot");
+const AFTER_BOOKED = setOf("back forward sorry thanks thank with to on at for from in into and please pls plz ko को के ke ka ki की का appointment appointments visit booking slot");
 /* "book Neha's daughter Kavya": Kavya is still the one being booked. */
 const RELATIVE_BEFORE_NAME = setOf("son daughter wife husband mother father brother sister child kid");
 const NOT_A_VISIT_FOR = setOf("message msg call phone note request word news email");
@@ -154,7 +165,8 @@ export function patientPlaces<P extends Span>(plain: string, places: readonly P[
     }
     return false;
   };
-  const hasVisitBefore = (i: number) => words[i - 1] === "of" && VISIT.has(words[i - 2] ?? "");
+  const textAfter = (i: number) => plain.slice(starts[i]! + words[i]!.length);
+  const hasVisitBefore = (i: number) => (words[i - 1] === "of" && VISIT.has(words[i - 2] ?? "")) || (VISIT.has(words[i - 1] ?? "") && HAS_IT_AFTER.test(textAfter(i)));
   const hasVisit = (first: number, last: number) => hasVisitAfter(last) || hasVisitBefore(first);
 
   /* 1. Not sure who */
@@ -206,9 +218,13 @@ export function patientPlaces<P extends Span>(plain: string, places: readonly P[
 
   /* 2. Proof: "book [patient] Arun with ...", "a visit for Arun" */
   const bookedBefore = (first: number, last: number): boolean => {
+    if (AROUND.some(([verb, rest]) => words[first - 1] === verb && rest.test(textAfter(last))) || PUT_DOWN_AFTER.test(textAfter(last))) return true;
     const next = nameEnd(last) + 1;
     if (next < words.length && !AFTER_BOOKED.has(words[next]!) && !POLITE.has(words[next]!) && !WHEN_WORDS.has(words[next]!) && !isTitle(words[next]!) && !isWhen(next)) return false;
     let i = first - 1;
+    /* "book Naveen, sorry, [Praveen]": the name before was corrected away. */
+    const correcting = CORRECTING.exec(plain.slice(0, starts[first]))?.[0].trim().split(" ").length ?? 0;
+    if (correcting > 0 && isPerson(i - correcting) && isRejected({ start: starts[i - correcting]!, end: starts[i - correcting]! + words[i - correcting]!.length })) i -= correcting + 1;
     while (i > 0 && (NAME_WORD.has(words[i]!) || HESITATION.has(words[i]!) || words[i] === "mr" || words[i] === "mrs" || words[i] === "ms")) i -= 1;
     if (i > 1 && RELATIVE_BEFORE_NAME.has(words[i]!)) i -= 2;
     if (VERB_BEFORE.has(words[i] ?? "")) return true;
@@ -237,7 +253,7 @@ export function patientPlaces<P extends Span>(plain: string, places: readonly P[
   const others = words.flatMap((_, i) => (isPerson(i) && !inPlace(i) ? [i] : []));
   /* The rest of the picked person's own name isn't somebody else: "book Arun [Nair]". */
   const ownRest = new Set(ranges.flatMap(([first, last]) => [...Array(nameEnd(last) - last).keys()].map((n) => last + 1 + n).concat(isPerson(first - 1) ? [first - 1] : [])));
-  const otherProven = others.some((i) => proven(i, i) && !(provenPlaces.length > 0 && ownRest.has(i)));
+  const otherProven = others.some((i) => !isRejected({ start: starts[i]!, end: starts[i]! + words[i]!.length }) && proven(i, i) && !(provenPlaces.length > 0 && ownRest.has(i)));
   if (provenPlaces.length > 0) {
     if (otherProven) return "ambiguous";
     /* A word we don't know can say that it isn't them after all. */

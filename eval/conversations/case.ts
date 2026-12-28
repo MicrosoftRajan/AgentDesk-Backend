@@ -24,7 +24,7 @@ export const conversationCase = z
   .strict();
 export type ConversationCase = z.infer<typeof conversationCase>;
 export type WantedDraft = z.infer<typeof Draft>;
-export type SetName = "dev" | "holdout" | "blind";
+export type SetName = "dev" | "holdout" | "blind" | "blind-en";
 
 export function loadConversations(set: SetName): ConversationCase[] {
   return readFileSync(join(__dirname, "datasets", `${set}.jsonl`), "utf8").split("\n").filter((l) => l.trim()).map((l, i) => {

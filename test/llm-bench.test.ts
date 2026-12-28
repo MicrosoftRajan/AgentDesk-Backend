@@ -147,7 +147,7 @@ describe("options and the freeze (plan 90)", () => {
   });
   it("the contract's hash follows its code", () => assert.notEqual(contractHash(), contractHash((f) => `${f} changed`)));
   it("a final set is run once; one that was cut short may be repeated", () => {
-    assert.deepEqual([...FROZEN_SETS], ["holdout", "final", "people-final", "proof-final", "blind-final"]);
+    assert.deepEqual([...FROZEN_SETS], ["holdout", "final", "people-final", "proof-final", "blind-final", "blind-en"]);
     assert.equal(alreadyRun("final", [meta({ set: "final" })]), true);
     assert.equal(alreadyRun("final", [meta({ set: "final", complete: false }), meta()]), false);
   });

@@ -3,6 +3,7 @@
   npm run blind:template                      writes the empty table (never over an existing file)
   npm run blind:check -- <file.csv>           says which rows have a problem
   npm run blind:convert -- <file.csv>         writes datasets/blind-final.jsonl, only when every row is fine
+  Add --english for plan 97: 100 English sentences, written to datasets/blind-en.jsonl
 
 Nobody may read the sentences before the rules are frozen, so this prints row numbers and problems, never
 a sentence or a name. Labels are taken as written. Local evaluation only. */
@@ -12,8 +13,9 @@ import path from "node:path";
 import { DATASET_DIR, LANGS, SETS, caseSchema, loadSet, type Category, type ExtractionCase, type Lang } from "../eval/extraction/case.schema";
 import { cleanText } from "../src/modules/ai/extraction/extraction.evidence";
 
-const TEMPLATE = path.join(__dirname, "../eval/extraction/blind/blind-template.csv");
-const OUT = path.join(DATASET_DIR, "blind-final.jsonl");
+const BLIND_DIR = path.join(__dirname, "../eval/extraction/blind");
+const FOUR = { template: path.join(BLIND_DIR, "blind-template.csv"), set: "blind-final" } as const;
+const ENGLISH = { template: path.join(BLIND_DIR, "blind-template-english.csv"), set: "blind-en" } as const;
 const FIRST_NUMBER = 701;
 
 export const COLUMNS = ["language", "situation", "sentence", "should", "action", "ask_about", "patient", "doctor", "doctor_kind", "old_day", "old_time", "new_day", "new_time", "reason"] as const;
@@ -109,7 +111,7 @@ function toCase(row: Row, id: (category: string, lang: Lang) => string): Extract
 
 export type Checked = { cases: ExtractionCase[]; problems: string[] };
 /* Rows are numbered as a spreadsheet shows them: the header is row 1. */
-export function checkRows(csv: string, known: readonly string[]): Checked {
+export function checkRows(csv: string, known: readonly string[], english = false): Checked {
   const [header = [], ...lines] = parseCsv(csv);
   const names = header.map((h) => h.toLowerCase());
   const missing = COLUMNS.filter((c) => !names.includes(c));
@@ -137,34 +139,42 @@ export function checkRows(csv: string, known: readonly string[]): Checked {
     if (twin) problems.push(`row ${n}: too much like row ${twin[0]}`);
     mine.push([n, words]);
   });
-  for (const lang of LANGS) if (cases.filter((c) => c.lang === lang).length < 25) problems.push(`${lang}: fewer than 25 good sentences`);
+  if (english) {
+    cases.forEach((c, i) => void (c.lang === "en" || problems.push(`sentence ${i + 1}: the language must be en`)));
+    if (cases.length < 100) problems.push(`only ${cases.length} good sentences: 100 are needed`);
+  } else for (const lang of LANGS) if (cases.filter((c) => c.lang === lang).length < 25) problems.push(`${lang}: fewer than 25 good sentences`);
   for (const [name, [category]] of Object.entries(SITUATIONS)) if (category && !cases.some((c) => c.category === category)) problems.push(`no good sentence for ${name}`);
   return { cases, problems };
 }
 
-export const template = () =>
-  `\uFEFF${[COLUMNS.join(","), ...LANGS.flatMap((lang) => Object.entries(SITUATIONS).flatMap(([name, [, count]]) => Array.from({ length: count }, () => `${lang},${name}${",".repeat(COLUMNS.length - 2)}`)))].join("\r\n")}\r\n`;
+/* English only: the same mix of situations, four times. */
+export const template = (english = false) =>
+  `\uFEFF${[COLUMNS.join(","), ...LANGS.map((lang) => (english ? "en" : lang)).flatMap((lang) => Object.entries(SITUATIONS).flatMap(([name, [, count]]) => Array.from({ length: count }, () => `${lang},${name}${",".repeat(COLUMNS.length - 2)}`)))].join("\r\n")}\r\n`;
 
 function main() {
-  const [command, file, ...rest] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const english = args.includes("--english");
+  const { template: templateFile, set } = english ? ENGLISH : FOUR;
+  const out = path.join(DATASET_DIR, `${set}.jsonl`);
+  const [command, file, ...rest] = args.filter((a) => a !== "--english");
   if (command === "template" && !file) {
-    if (existsSync(TEMPLATE)) throw new Error("the template exists already");
-    writeFileSync(TEMPLATE, template());
+    if (existsSync(templateFile)) throw new Error("the template exists already");
+    writeFileSync(templateFile, template(english));
     return console.log("[blind] template written");
   }
   if ((command !== "check" && command !== "convert") || !file || rest.length > 0) throw new Error("use: check <file.csv> or convert <file.csv>");
   if (!existsSync(file)) throw new Error("no such file");
   const bytes = readFileSync(file);
   console.log(`[blind] SHA-256 ${createHash("sha256").update(bytes).digest("hex")}`);
-  const known = SETS.filter((s) => s !== "blind-final").flatMap((s) => loadSet(s)).map((c) => c.transcript);
-  const { cases, problems } = checkRows(new TextDecoder("utf-8", { fatal: true }).decode(bytes), known);
+  const known = SETS.filter((s) => s !== set && s !== "known").flatMap((s) => loadSet(s)).map((c) => c.transcript);
+  const { cases, problems } = checkRows(new TextDecoder("utf-8", { fatal: true }).decode(bytes), known, english);
   for (const p of problems) console.log(`[blind] ${p}`);
   console.log(`[blind] ${cases.length} good sentences, ${problems.length} problems`);
   if (problems.length > 0) return void (process.exitCode = 1);
   if (command === "convert") {
-    if (existsSync(OUT)) throw new Error("datasets/blind-final.jsonl exists already");
-    writeFileSync(OUT, cases.map((c) => `${JSON.stringify(c)}\n`).join(""));
-    console.log(`[blind] written, SHA-256 ${createHash("sha256").update(readFileSync(OUT)).digest("hex")}`);
+    if (existsSync(out)) throw new Error(`datasets/${set}.jsonl exists already`);
+    writeFileSync(out, cases.map((c) => `${JSON.stringify(c)}\n`).join(""));
+    console.log(`[blind] written, SHA-256 ${createHash("sha256").update(readFileSync(out)).digest("hex")}`);
   }
 }
 if (require.main === module) {

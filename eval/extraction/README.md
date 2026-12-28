@@ -23,6 +23,7 @@ npm run eval:extraction -- --set=dev                 # plan 90: main (default), 
 npm run llm:bench -- --set=dev --prompt=1            # the REAL local model; starts and stops llama-server
 npm run llm:smoke                                    # 15 fixed sentences; llama-server must be running
 npm run blind:check -- <file.csv>                    # plan 94: checks somebody's blind sentences; prints row numbers only
+npm run llm:bench -- --set=known --lang=en --prompt=7  # plan 97: compare prompts on every used English sentence
 npm run blind:convert -- <file.csv>                  # writes datasets/blind-final.jsonl
 npm run llm:e2e                                      # plan 93: the whole staff assistant with the real model, records in memory
 ```

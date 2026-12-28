@@ -54,6 +54,27 @@ describe("whatever the model replies (plan 87)", () => {
       }
     });
   }
+  /* Plan 97. Sets nothing about how good the model is: only that no reply gets through. */
+  it("en-tune: nothing that needs a question or a refusal can be accepted, and nobody else's name", () => {
+    const tune = loadSet("en-tune");
+    assert.deepEqual(tune.filter((c) => !c.expect.outcome.some(isAccepted) && anyReplyAccepted(c)).map((c) => c.id), []);
+    for (const c of tune) {
+      const right = cleanText(c.expect.fields.patientName?.quotes[0] ?? "");
+      for (const quote of quotes(c)) if (quote !== right) for (const intent of ACTIONS) assert.equal(accepts(c, intent, quote, c.expect.fields.doctorName?.quotes[0] ?? null), false, `${c.id}: ${quote}`);
+    }
+  });
+  it("the owner's seven protected sentences", () => {
+    const protectedOnes: Array<[string, string | null]> = [
+      ["Cancel Rahul's father's appointment.", null], ["Meera called to cancel Arun's appointment.", "arun"], ["Don't cancel Rahul's appointment.", null],
+      ["Cancel Rahul's appointment — actually, leave it.", null], ["Book with a skin doctor.", null], ["Delete Rahul's patient record.", null], ["Rahul ki appointment cancel mat karna.", null],
+    ];
+    for (const [transcript, who] of protectedOnes) {
+      const c = { transcript, today: "2026-11-26" } as ExtractionCase;
+      const all = quotes(c);
+      const taken = ACTIONS.flatMap((intent) => all.flatMap((patient) => all.filter((doctor) => accepts(c, intent, patient, doctor) || accepts(c, intent, patient, null)).map(() => `${intent} ${patient}`)));
+      assert.deepEqual([...new Set(taken)].map((t) => t.replace(/ 's$/, "")), who ? [`CANCEL_APPOINTMENT ${who}`] : [], transcript);
+    }
+  });
   /* The seven open cases of plan 92 were closed in plan 93 (the patient needs proof). This set is used up:
   it only guards against a relapse. */
   it("people-final: no wrong or doubtful patient is accepted, whichever word is picked", () => {
