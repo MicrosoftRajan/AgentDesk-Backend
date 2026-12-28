@@ -1,9 +1,11 @@
 /* Plans 91 and 93: one staff message with the local model. message → one extraction → the contract → record
 lookups → the existing flow (assistant.flow.ts), which checks everything against the database again.
 
-- The model is called at most once, and not at all for a tapped choice or a short answer.
+- The model is called at most once, and not at all for a tapped choice, a short answer or a follow-up.
 - Every message with a request of its own starts fresh: nothing remembered can fill a gap in it.
 - While the contract has something to ask, the result is never a draft.
+- A message about the open request (a correction, "rehne do", "haan") is read by follow-up.ts, without the
+  model. When it isn't one of those, what was open is dropped (plan 95).
 - Nothing is changed here. A draft is only a proposal, and select.ts decides whether it can be sent.
 Never logged: the message, the reply or a name. */
 import type { StaffExtraction } from "../../../services/llm/select";
@@ -11,13 +13,15 @@ import { settle, type FlowContext } from "../assistant.flow";
 import { timeOptions, type NormalizedMessage } from "../assistant.normalize";
 import { fixedReply } from "../assistant.replies";
 import { checkName, cleanText } from "../extraction/extraction.evidence";
-import { readAction } from "../extraction/extraction.intent";
+import { readAction, type Action } from "../extraction/extraction.intent";
 import { extract, type ExtractionMeta } from "../extraction/extraction.request";
 import type { RawExtraction } from "../extraction/extraction.schema";
 import type { AppointmentRequest, ExtractionResult, Issue, TimeField } from "../extraction/extraction.validate";
 import type { ReplyDescriptor, ReplyTemplateKey } from "../reply-descriptor";
-import { nameWords } from "../tools/names";
-import { readAnswer, type Answer } from "./answer";
+import { resolveHandle } from "../tools/handles";
+import { matchByName, nameWords } from "../tools/names";
+import { readAnswer, readName, type Answer, type When } from "./answer";
+import { readFollowUp, type FollowUp } from "./follow-up";
 import { resolveDoctor, resolvePatient, resolveVisit, type Lookup } from "./resolve";
 
 export type TurnInput = {
@@ -25,7 +29,13 @@ export type TurnInput = {
   message: NormalizedMessage;
   /* The question the user is answering, if the last reply was one. */
   asked: ReplyDescriptor | undefined;
+  /* The draft on the screen, if the last reply was one. */
+  shown: ReplyDescriptor["draft"];
   signal: AbortSignal;
+  /* Just before the model is asked: from here on, what was open can't be relied on. */
+  onUnread: () => void;
+  /* Codes for the log line, never text. */
+  note: (code: string) => void;
   onModel: (meta: ExtractionMeta) => void;
 };
 
@@ -75,6 +85,122 @@ async function continueWithAnswer(ctx: FlowContext, answer: Answer, asked: Reply
   if (answer.times.length > 0) e.time = answer.times.length === 1 ? answer.times[0] : undefined;
   ctx.timeOptions = answer.times;
   return settle(ctx);
+}
+
+/* ---- Follow-ups (plan 95) ------------------------------------------------------------------------ */
+
+const INTENT_OF = { book: "BOOK_APPOINTMENT", reschedule: "RESCHEDULE_APPOINTMENT", cancel: "CANCEL_APPOINTMENT" } as const satisfies Record<string, Action>;
+const isAction = (intent: FlowContext["intent"]): intent is Action => intent === "BOOK_APPOINTMENT" || changesVisit({ intent } as FlowContext);
+
+/* The request behind the draft on the screen. A locked draft isn't saved as one, but its handles are known. */
+function reopen(ctx: FlowContext, draft: NonNullable<ReplyDescriptor["draft"]>): void {
+  startFresh(ctx);
+  const slot = resolveHandle(ctx.state, draft.slot, "slot");
+  ctx.intent = INTENT_OF[draft.action];
+  ctx.state.entities = {
+    ...(draft.patient ? { patient: draft.patient } : {}), doctor: draft.doctor,
+    ...(draft.appointment ? { appointment: draft.appointment } : {}), ...(slot ? { slot: draft.slot, date: slot.date, time: slot.startTime } : {}),
+  };
+}
+
+/* Null: there was nothing yet to compare with. */
+const sameWhen = (said: When, is: { date?: string; time?: string }): boolean | null => {
+  const checks = [said.date && is.date ? said.date === is.date : null, said.times.length > 0 && is.time ? said.times.includes(is.time) : null].filter((x) => x !== null);
+  return checks.length === 0 ? null : checks.every(Boolean);
+};
+
+async function correctWhen(ctx: FlowContext, f: Extract<FollowUp, { kind: "when" }>, asked: ReplyTemplateKey | undefined): Promise<ReplyDescriptor> {
+  const e = ctx.state.entities;
+  const slot = resolveHandle(ctx.state, e.slot, "slot");
+  const wanted = { date: slot?.date ?? e.date, time: slot?.startTime ?? e.time };
+  /* The new day or time; without `next` it is asked for again. */
+  const setNew = (next: When | null) => {
+    e.slot = undefined;
+    e.date = next && !next.date ? wanted.date : next?.date;
+    e.time = next && next.times.length === 0 ? wanted.time : next?.times.length === 1 ? next.times[0] : undefined;
+    ctx.timeOptions = next?.times ?? [];
+    return settle(ctx);
+  };
+  const showVisits = (said: { date?: string; times?: string[] }) => {
+    e.doctor = undefined; // the old visit's doctor
+    e.fromDate = said.date;
+    return resolveVisit(ctx, { ...said, unchecked: true });
+  };
+
+  if (ctx.intent === "CANCEL_APPOINTMENT") return (await showVisits(f.next)) ?? settle(ctx);
+  if (ctx.intent === "BOOK_APPOINTMENT") return setNew(f.old && sameWhen(f.old, wanted) === false ? null : f.next);
+
+  /* A move has two sides. The one that holds the rejected value is changed. */
+  const visit = resolveHandle(ctx.state, e.appointment, "appointment");
+  const [row] = visit ? await ctx.reader.appointments([visit.id]) : [];
+  const [isOld, isNew] = f.old ? [sameWhen(f.old, { date: row?.date ?? e.fromDate, time: row?.startTime }) === true, sameWhen(f.old, wanted) === true] : [asked === "question.which_appointment", asked === "question.which_date" || asked === "question.which_slot"];
+  if (isNew && !isOld) return setNew(f.next);
+  if (isOld && !isNew) {
+    Object.assign(e, { slot: undefined, ...wanted });
+    return (await showVisits(f.next)) ?? settle(ctx);
+  }
+  /* Neither or both: nothing of it is kept. */
+  Object.assign(e, { slot: undefined, date: undefined, time: undefined });
+  return f.old ? ((await showVisits({})) ?? settle(ctx)) : settle(ctx);
+}
+
+/* Null: it can't be told who is meant. */
+async function correctName(ctx: FlowContext, f: Extract<FollowUp, { kind: "name" }>, asked: ReplyTemplateKey | undefined): Promise<ReplyDescriptor | null> {
+  const e = ctx.state.entities;
+  const [patient, doctor] = [resolveHandle(ctx.state, e.patient, "patient"), resolveHandle(ctx.state, e.doctor, "doctor")];
+  const [[patientRow], [doctorRow]] = await Promise.all([patient ? ctx.reader.patients([patient.id]) : [], doctor ? ctx.reader.doctors([doctor.id]) : []]);
+  const was = (row: { fullName: string } | undefined) => f.old !== null && row !== undefined && matchByName([row], (r) => r.fullName, f.old).length > 0;
+  const [wasPatient, wasDoctor] = [was(patientRow), was(doctorRow)];
+  const role = f.role ?? (wasPatient !== wasDoctor ? (wasPatient ? "patient" : "doctor") : wasPatient ? null : asked === "question.which_patient" ? "patient" : asked === "question.which_doctor" ? "doctor" : null);
+  const name = role && readName(f.next, role);
+  if (!role || !name || name.kind === "when") return null;
+
+  const slot = resolveHandle(ctx.state, e.slot, "slot");
+  if (role === "patient") {
+    e.fromDate = undefined;
+    e.appointment = undefined;
+    if (changesVisit(ctx)) e.doctor = undefined;
+    return offerPatient(ctx, name.name);
+  }
+  if (slot) Object.assign(e, { slot: undefined, date: slot.date, time: slot.startTime });
+  const lookup = await resolveDoctor(ctx, name.name);
+  /* For a visit that exists, the doctor only says which one. */
+  if (changesVisit(ctx)) return (await resolveVisit(ctx, { unchecked: true })) ?? settle(ctx);
+  if (lookup.found && (f.old === null || !doctorRow || wasDoctor)) return settle(ctx);
+  const choices = lookup.found ? [e.doctor!] : lookup.choices;
+  e.doctor = undefined;
+  return question(ctx, "question.which_doctor", choices);
+}
+
+/* The reply to a message about the open request, or null when it is something else. */
+async function continueOpen(ctx: FlowContext, input: TurnInput): Promise<ReplyDescriptor | null> {
+  const intent = input.shown ? INTENT_OF[input.shown.action] : ctx.intent;
+  const asked = input.shown ? undefined : input.asked?.template;
+  if (!isAction(intent) || (!input.shown && !asked)) return null;
+  const f = readFollowUp(input.text, ctx.today, { intent, afterDraft: input.shown !== undefined });
+  if (f?.kind === "withdraw") {
+    input.note("withdrawn");
+    startFresh(ctx);
+    return fixedReply("answer.help", ctx.language);
+  }
+  const answer = f || input.shown ? null : readAnswer(asked, input.text, ctx.today);
+  if (answer) {
+    input.note("answer");
+    ctx.messageDate = null;
+    return continueWithAnswer(ctx, answer, asked);
+  }
+  if (!f) return null;
+  if (input.shown) reopen(ctx, input.shown);
+  ctx.messageDate = null;
+  ctx.timeOptions = [];
+  if (f.kind === "yes" || f.kind === "small_talk") {
+    input.note(f.kind);
+    /* The draft is checked against the database again and shown again. It isn't sent. */
+    return input.shown ? settle(ctx) : { ...input.asked!, language: ctx.language };
+  }
+  const reply = f.kind === "when" ? await correctWhen(ctx, f, asked) : await correctName(ctx, f, asked);
+  if (reply) input.note(f.kind === "when" ? "corrected_when" : "corrected_name");
+  return reply;
 }
 
 const optionsOf = (time: TimeField | undefined): string[] | undefined => (!time ? undefined : time.status === "resolved" ? [time.time] : [...time.options]);
@@ -173,22 +299,25 @@ async function answerRequest(ctx: FlowContext, intent: Extract<ExtractionResult,
 
 export async function runExtractionTurn(ctx: FlowContext, staff: StaffExtraction, input: TurnInput): Promise<ReplyDescriptor> {
   const plain = cleanText(input.text);
-  const pending = ctx.intent !== null && input.asked !== undefined;
-  const answer = pending ? readAnswer(input.asked!.template, input.text, ctx.today) : null;
-  if (answer) {
-    ctx.messageDate = null;
-    return continueWithAnswer(ctx, answer, input.asked!.template);
+  const open = await continueOpen(ctx, input);
+  if (open) return open;
+  if (!isAction(ctx.intent) && ctx.intent !== null && input.asked) {
+    /* Free times or a list: a short answer goes on. */
+    const answer = readAnswer(input.asked.template, input.text, ctx.today);
+    if (answer) {
+      ctx.messageDate = null;
+      return continueWithAnswer(ctx, answer, input.asked.template);
+    }
   }
 
+  input.onUnread();
   const { result, raw, meta } = await extract(staff.provider, input.text, ctx.today, { signal: input.signal, maxTokens: staff.maxTokens, temperature: staff.temperature });
   input.onModel(meta);
+  for (const i of result.outcome === "clarify" ? result.issues : []) input.note(`${i.field}:${i.reason}`);
   if (input.message.language === null) ctx.language = raw.language;
 
   if (result.outcome === "clarify" && result.request === null) {
-    /* Not understood. A question that is still open is asked again, unless the message refused or asked
-    for something that isn't clear. */
-    const action = readAction(plain);
-    if (pending && !input.message.help && raw.intent === "UNCLEAR" && "problem" in action && action.problem === "missing") return { ...input.asked!, language: ctx.language };
+    /* Not understood, and it may have taken something back: nothing stays open. */
     startFresh(ctx);
     return fixedReply(input.message.help ? "answer.help" : "question.rephrase", ctx.language);
   }

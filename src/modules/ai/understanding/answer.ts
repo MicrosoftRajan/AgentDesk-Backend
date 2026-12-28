@@ -7,10 +7,8 @@ import { checkName, cleanText } from "../extraction/extraction.evidence";
 import { asksForMany, asksForOther, readAction } from "../extraction/extraction.intent";
 import type { ReplyTemplateKey } from "../reply-descriptor";
 
-export type Answer =
-  | { kind: "patient"; name: string }
-  | { kind: "doctor"; name: string }
-  | { kind: "when"; date?: string; times: string[] };
+export type When = { kind: "when"; date?: string; times: string[] };
+export type Answer = { kind: "patient"; name: string } | { kind: "doctor"; name: string } | When;
 
 const setOf = (words: string): ReadonlySet<string> => new Set(words.split(" ").map(nfc));
 /* May stand around an answer without changing it. Never a "no", an "or" or a limit such as "after". */
@@ -21,7 +19,7 @@ const FILLER = setOf(
 const MAX_WORDS = 8;
 const MAX_NAME_WORDS = 3;
 
-function readWhen(plain: string, today: string): Answer | null {
+export function readWhen(plain: string, today: string): When | null {
   const [dates, times] = [findDates(plain), findTimes(plain)];
   if (dates.length > 1 || times.length > 1 || dates.length + times.length === 0) return null;
   let rest = plain;
@@ -36,7 +34,7 @@ function readWhen(plain: string, today: string): Answer | null {
   return { kind: "when", ...(date?.kind === "date" ? { date: date.date } : {}), times: options };
 }
 
-function readName(plain: string, role: "patient" | "doctor"): Answer | null {
+export function readName(plain: string, role: "patient" | "doctor"): Answer | null {
   const words = plain.split(" ").filter((w) => !FILLER.has(w));
   if (words.length === 0 || words.length > MAX_NAME_WORDS || !plain.includes(words.join(" "))) return null;
   const checked = checkName(plain, words.join(" "), role);

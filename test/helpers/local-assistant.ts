@@ -103,7 +103,7 @@ class Reader extends FakeClinicReader {
   }
 }
 
-export type HarnessOptions = { steps?: Step[]; model?: LlmProvider; breaker?: StaffExtraction["breaker"]; draftsCanBeSent?: boolean; clinic?: typeof CLINIC; provider?: "cohere"; cohereSteps?: Step[]; patientSurface?: boolean };
+export type HarnessOptions = { steps?: Step[]; model?: LlmProvider; breaker?: StaffExtraction["breaker"]; draftsCanBeSent?: boolean; clinic?: typeof CLINIC; provider?: "cohere"; cohereSteps?: Step[]; cohereModel?: LlmProvider; patientSurface?: boolean };
 
 export async function startLocalAssistant(options: HarnessOptions = {}) {
   const clinic = options.clinic ?? CLINIC;
@@ -133,12 +133,11 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
   const logs: string[] = [];
   const clock = () => NOW;
   /* Read on every request, so a test can switch the server back to Cohere. */
-  const staff: { current: StaffExtraction | undefined } = {
-    current: options.provider === "cohere" ? undefined : { provider: options.model ?? model, breaker: options.breaker ?? { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeSent: options.draftsCanBeSent ?? false },
-  };
+  const local: StaffExtraction = { provider: options.model ?? model, breaker: options.breaker ?? { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeSent: options.draftsCanBeSent ?? false };
+  const staff: { current: StaffExtraction | undefined } = { current: options.provider === "cohere" ? undefined : local };
   const build = () =>
     createAssistantService({
-      conversations: conversations.repo, provider: cohere, breaker: { state: "closed" }, staffExtraction: staff.current, schemaReady: () => true, patientSurface: () => options.patientSurface === true,
+      conversations: conversations.repo, provider: options.cohereModel ?? cohere, breaker: { state: "closed" }, staffExtraction: staff.current, schemaReady: () => true, patientSurface: () => options.patientSurface === true,
       readerFor: () => reader, draftKey: KEY, clock, timeZone: TZ, limit: { max: 100_000, windowMs: 1 }, log: (line) => logs.push(line),
     });
   let service = build();
@@ -192,6 +191,10 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
     model, cohere, reader, appointments, actions, conversations, logs, call, talk, snapshot, untouched: snapshot(),
     switchToCohere: () => {
       staff.current = undefined;
+      service = build();
+    },
+    switchToLocal: () => {
+      staff.current = local;
       service = build();
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

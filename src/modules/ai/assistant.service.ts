@@ -87,6 +87,17 @@ const stale = () => new AppError(409, "CONVERSATION_STALE", "This conversation c
 const closed = () => new AppError(403, "AI_SURFACE_NOT_AVAILABLE", "The assistant isn't available for this account yet");
 const mismatch = () => new AppError(409, "COMMIT_MISMATCH", "That appointment doesn't match this draft");
 
+/* Plan 95: the question that is still open on the local path. After a failed turn it is rebuilt from the
+remembered turns: which question it was and its choices. */
+function openQuestion(conversation: ConversationRecord): ReplyDescriptor | undefined {
+  if (conversation.step !== "gathering" && conversation.step !== "awaiting_choice") return undefined;
+  const last = conversation.lastReply;
+  if (last?.kind !== "error") return last ?? undefined;
+  const turn = [...conversation.state.turns].reverse().find((t) => !t.template.startsWith("error."));
+  if (!turn?.template.startsWith("question.")) return undefined;
+  return { v: 1, kind: "question", template: turn.template, language: conversation.language, ...(turn.handles.length ? { choices: turn.handles } : {}) };
+}
+
 /* Each role has one surface (doctors wait for plan 70f). */
 const surfaceOf = (role: UserRole): Surface => (isFrontDesk(role) ? "staff" : role === "patient" ? "patient" : "doctor");
 
@@ -325,7 +336,7 @@ export function createAssistantService(deps: AssistantDeps) {
           retries: metrics.retries,
         };
         await deps.conversations.finishRequest(request.requestId, value, deps.clock()).catch(() => undefined);
-        log(JSON.stringify({ ai_turn: { requestId: request.requestId, conversationId: conversation.id, role: caller.role, ...value, ...(metrics.promptVersion ? { promptVersion: metrics.promptVersion } : {}) } }));
+        log(JSON.stringify({ ai_turn: { requestId: request.requestId, conversationId: conversation.id, role: caller.role, ...value, ...(metrics.promptVersion ? { promptVersion: metrics.promptVersion } : {}), ...(metrics.notes?.length ? { notes: metrics.notes } : {}) } }));
       };
 
       if (conversation.version !== body.version) {
@@ -335,8 +346,9 @@ export function createAssistantService(deps: AssistantDeps) {
 
       let descriptor: ReplyDescriptor;
       let ctx: FlowContext;
+      let keepOpen: boolean | undefined;
       try {
-        ({ descriptor, ctx } = await runTurn(caller, conversation, body, metrics));
+        ({ descriptor, ctx, keepOpen } = await runTurn(caller, conversation, body, metrics));
       } catch (error) {
         if (error instanceof AppError) {
           await finish(`error:${error.code === "CHOICE_NOT_OFFERED" ? "choice" : "internal"}`);
@@ -368,7 +380,7 @@ export function createAssistantService(deps: AssistantDeps) {
         conversation.version,
         {
           language: ctx.language,
-          step: showOnly ? "idle" : stepFor(descriptor.kind, descriptor.choices?.length ?? 0),
+          step: showOnly ? "idle" : keepOpen ? conversation.step : stepFor(descriptor.kind, descriptor.choices?.length ?? 0),
           intent: showOnly ? null : ctx.intent,
           state,
           lastClientMessageId: body.clientMessageId,
@@ -443,11 +455,16 @@ export function createAssistantService(deps: AssistantDeps) {
     },
   };
 
-  async function runTurn(caller: Caller, conversation: ConversationRecord, body: MessageBody, metrics: Metrics): Promise<{ descriptor: ReplyDescriptor; ctx: FlowContext }> {
+  async function runTurn(caller: Caller, conversation: ConversationRecord, body: MessageBody, metrics: Metrics): Promise<{ descriptor: ReplyDescriptor; ctx: FlowContext; keepOpen?: boolean }> {
     const reader = deps.readerFor(caller);
     const today = reader.now().date;
     const local = localFor(conversation.surface);
     const state: ConversationStateValue = structuredClone(conversation.state);
+    /* Plan 95: the other model's path started this. Records may still be named, but nothing is finished. */
+    const otherPath = (state.path === "local") !== (local !== undefined) && conversation.lastReply !== null;
+    if (otherPath) Object.assign(state, { entities: {}, draft: undefined, turns: [] });
+    if (local) state.path = "local";
+    else delete state.path;
     const ctx: FlowContext = {
       role: caller.role,
       reader,
@@ -455,7 +472,7 @@ export function createAssistantService(deps: AssistantDeps) {
       today,
       messageDate: null,
       lastRead: null,
-      intent: conversation.intent,
+      intent: otherPath ? null : conversation.intent,
       language: conversation.language,
       timeOptions: [],
       track: async (name, run) => {
@@ -471,9 +488,22 @@ export function createAssistantService(deps: AssistantDeps) {
       },
     };
 
+    const open = local && !otherPath ? openQuestion(conversation) : undefined;
+    /* Local path: a failed turn. If the server had understood the message, the request is as it was before
+    it. If only the model was left to read it, the message may have been a correction: nothing stays open. */
+    let unread = false;
+    const failed = (descriptor: ReplyDescriptor) => {
+      if (!local) return { descriptor, ctx };
+      const keepOpen = !unread && open !== undefined;
+      ctx.state = keepOpen ? { ...structuredClone(conversation.state), path: "local" } : { ...state, entities: {}, draft: undefined, turns: [] };
+      ctx.intent = keepOpen ? conversation.intent : null;
+      return { descriptor, ctx, keepOpen };
+    };
+
     try {
       if (body.choice) {
-        const offered = conversation.lastReply?.choices ?? [];
+        if (otherPath) return { descriptor: fixedReply("question.rephrase", ctx.language), ctx };
+        const offered = (local ? (open ?? conversation.lastReply) : conversation.lastReply)?.choices ?? [];
         const handle = body.choice.handle;
         if (!offered.includes(handle) || !Object.hasOwn(state.handles, handle)) {
           throw new AppError(400, "CHOICE_NOT_OFFERED", "That choice is no longer available");
@@ -493,7 +523,6 @@ export function createAssistantService(deps: AssistantDeps) {
       let descriptor: ReplyDescriptor | null;
       try {
         if (local) {
-          const asked = conversation.step === "gathering" || conversation.step === "awaiting_choice" ? (conversation.lastReply ?? undefined) : undefined;
           const onModel = (meta: ExtractionMeta) => {
             metrics.rounds = 1;
             metrics.provider = meta.provider;
@@ -502,14 +531,18 @@ export function createAssistantService(deps: AssistantDeps) {
             metrics.inputTokens = meta.inputTokens ?? 0;
             metrics.outputTokens = meta.outputTokens ?? 0;
           };
-          return { descriptor: await runExtractionTurn(ctx, local, { text, message, asked, signal, onModel }), ctx };
+          return { descriptor: await runExtractionTurn(ctx, local, {
+            text, message, signal, onModel, asked: open, shown: otherPath ? undefined : conversation.lastReply?.draft,
+            onUnread: () => void (unread = true),
+            note: (code) => void (metrics.notes = [...(metrics.notes ?? []), code].slice(0, 12)),
+          }), ctx };
         }
         descriptor = await runModel(ctx, text, { medical: message.medical, languageKnown: message.language !== null, date, times, move: readMove(message.plain, today) }, conversation.intent, metrics, signal);
       } catch (error) {
-        if (error instanceof ToolFailed) return { descriptor: fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }), ctx };
+        if (error instanceof ToolFailed) return failed(fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }));
         if (isLlmError(error)) {
-          if (error.code === "bad_output") return { descriptor: fixedReply("question.rephrase", ctx.language), ctx };
-          return { descriptor: fixedReply("error.ai_unavailable", ctx.language, { errorCode: "ai_unavailable" }), ctx };
+          if (error.code === "bad_output") return failed(fixedReply("question.rephrase", ctx.language));
+          return failed(fixedReply("error.ai_unavailable", ctx.language, { errorCode: "ai_unavailable" }));
         }
         throw error;
       }
@@ -528,7 +561,7 @@ export function createAssistantService(deps: AssistantDeps) {
       if (error instanceof AppError && error.code === "CHOICE_NOT_OFFERED") throw error;
       // A read failed (database, or a record that vanished mid-turn), or something unexpected. Only a code is logged.
       if (!(error instanceof ToolFailed)) console.error(`[ai] turn failed: ${errorCode(error)}`);
-      return { descriptor: fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }), ctx };
+      return failed(fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }));
     }
   }
 }
@@ -556,6 +589,8 @@ type Metrics = {
   model: string | null;
   /* Only the local model's prompt has one (plan 91). Logged, not stored. */
   promptVersion?: string;
+  /* Local path (plan 95): codes such as "corrected_when" or "patient:unconfirmed". Logged, not stored. */
+  notes?: string[];
 };
 
 /* A read failed for a reason other than "not found": the turn ends with the tool_failed reply. */
