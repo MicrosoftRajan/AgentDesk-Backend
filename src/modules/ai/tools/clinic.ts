@@ -4,6 +4,7 @@ A narrow, read-only port over the existing services, built per request for one v
 every service-level role and ownership check still applies (defence in depth on top of the tool
 allow-list). It returns IDs, names, dates and statuses only: never phone numbers, emails, dates of
 birth beyond what an age needs, addresses, notes or visit reasons. Nothing here writes. */
+import { AppError } from "../../../common/http";
 import type { AppointmentStatus, UserRole } from "../../../models/enums";
 import type { AppointmentsService } from "../../appointments/appointments.service";
 import type { AppointmentView } from "../../appointments/appointments.types";
@@ -29,7 +30,11 @@ export type AppointmentRow = {
 export type ClinicReader = {
   /* The clinic's today in its own time zone, and minutes since midnight. */
   now(): { date: string; minutes: number };
+  /* Front desk only. */
   searchPatients(query: string): Promise<PatientRow[]>;
+  /* Plan 98: the caller's own full name, for a patient who writes it. Null when they have no patient record.
+  Compared on the server, never shown to a model. */
+  ownName(): Promise<string | null>;
   /* Front desk only (plan 94): patients stored in Hindi letters, which a search in Latin letters can't find.
   Null when there are more than MAX_HINDI_NAMES, so they weren't all compared. */
   patientsInHindi(): Promise<PatientRow[] | null>;
@@ -85,8 +90,20 @@ export function createServiceClinicReader(deps: {
     now,
 
     async searchPatients(query) {
+      /* The tool list keeps patients away from this. The service has no caller of its own, so check here too. */
+      if (caller.role !== "admin" && caller.role !== "receptionist") throw new AppError(403, "AUTH_INSUFFICIENT_ROLE", "You don't have access to this");
       const { patients } = await deps.patients.search({ q: query, page: 1, pageSize: MAX_ROWS, sort: "name", order: "asc" });
       return patients.map((p) => ({ id: p.id, fullName: cleanName(p.fullName), dateOfBirth: p.dateOfBirth }));
+    },
+
+    async ownName() {
+      if (caller.role !== "patient") return null;
+      try {
+        return cleanName((await deps.patients.getOwn(caller)).fullName);
+      } catch (error) {
+        if (error instanceof AppError && error.status === 404) return null;
+        throw error;
+      }
     },
 
     async patientsInHindi() {

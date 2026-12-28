@@ -19,6 +19,10 @@ Plans 91 and 93: with AI_STAFF_PROVIDER=local, staff text is read by understandi
 of step 2's Cohere rounds, and nothing falls back to Cohere. Unless the lock in services/llm/select.ts is
 lifted, such a draft is only shown: no token, not saved as a draft, so it can't become an approval card.
 
+Plan 98: a patient's message is also read by the server (extraction/patient.gate.ts). Requests for someone
+else, emergencies and medical questions are answered without the model, and no draft is made for an action
+the message doesn't ask for.
+
 Never logged: the message, prompts, model replies, tool arguments or results, names, tokens. The one
 log line per turn carries counts, codes and ids only. No lock is held during the model call. */
 import { errorCode } from "../../common/error-code";
@@ -31,11 +35,12 @@ import { requestEnvelope } from "../../services/llm/turn";
 import { ENVELOPE, type Envelope } from "./assistant.envelope";
 import { actionFor, intentFor, isFrontDesk, MAX_ROUNDS, outcomeFor, stepFor } from "./assistant.decision";
 import { issueDraftToken } from "./assistant.draft-token";
-import { applyChoice, applyProposal, settle, type FlowContext } from "./assistant.flow";
+import { applyChoice, applyProposal, askWhichVisit, settle, type FlowContext } from "./assistant.flow";
 import { namesBoth, readMove, type Move } from "./assistant.move";
 import { normalizeMessage, timeOptions, type Language } from "./assistant.normalize";
 import { plannerSystemPrompt } from "./assistant.prompts";
 import type { ExtractionMeta } from "./extraction/extraction.request";
+import { checkIntent, readPatientMessage, saidAboutVisit, type PatientReading } from "./extraction/patient.gate";
 import { fixedReply, renderReply, type RenderedReply } from "./assistant.replies";
 import type { ConversationStateValue, Surface } from "./conversation.state";
 import type { ConversationRecord, ConversationsRepository, RequestMetricsValue } from "./conversations.repository";
@@ -267,6 +272,33 @@ export function createAssistantService(deps: AssistantDeps) {
     if (last.tool === "find_patient" && !e.patient) e.patient = handle;
     if (last.tool === "search_doctors" && !e.doctor) e.doctor = handle;
     if (last.tool === "list_appointments" && !e.appointment && (ctx.intent === "RESCHEDULE_APPOINTMENT" || ctx.intent === "CANCEL_APPOINTMENT")) e.appointment = handle;
+  }
+
+  /* Plan 98: what the server itself makes of a patient's message. The doctors and the patient's own name are
+  only read when the words alone leave a doubt. */
+  async function readAsPatient(ctx: FlowContext, text: string, open: ConversationRecord["intent"]): Promise<PatientReading> {
+    const first = readPatientMessage(text, ctx.today, open);
+    if (first.whose === "own" || (first.refusal !== null && first.refusal !== "refused.not_allowed")) return first;
+    const [ownName, doctors] = await Promise.all([ctx.reader.ownName(), ctx.reader.listDoctors()]);
+    return readPatientMessage(text, ctx.today, open, { ownName, doctors: doctors.map((d) => d.fullName) });
+  }
+
+  /* The next step of a patient's request, once the model's intent agrees with the message. Otherwise the
+  request is dropped, or the patient picks the visit. */
+  async function settleAsPatient(ctx: FlowContext, reading: PatientReading, open: ConversationRecord["intent"]): Promise<ReplyDescriptor> {
+    const verdict = checkIntent(reading, ctx.intent, open);
+    if (verdict === "go" || verdict === "which_visit") {
+      ctx.said = saidAboutVisit(reading.plain, ctx.intent, ctx.today);
+      return verdict === "go" ? settle(ctx) : askWhichVisit(ctx);
+    }
+    drop(ctx);
+    return fixedReply(verdict === "rephrase" ? "question.rephrase" : verdict, ctx.language);
+  }
+
+  function drop(ctx: FlowContext) {
+    ctx.state.entities = {};
+    ctx.state.draft = undefined;
+    ctx.intent = null;
   }
 
   return {
@@ -520,6 +552,14 @@ export function createAssistantService(deps: AssistantDeps) {
       const signal = AbortSignal.timeout(TURN_BUDGET_MS);
       const date = message.date && message.date.kind !== "invalid" ? message.date.date : null;
 
+      /* Plan 98: the same checks for every model, so not only on Cohere's path. */
+      const openIntent = conversation.step === "idle" || otherPath ? null : conversation.intent;
+      const reading = caller.role === "patient" ? await readAsPatient(ctx, text, openIntent) : null;
+      if (reading?.refusal) {
+        drop(ctx);
+        return { descriptor: fixedReply(reading.refusal, ctx.language), ctx };
+      }
+
       let descriptor: ReplyDescriptor | null;
       try {
         if (local) {
@@ -556,7 +596,7 @@ export function createAssistantService(deps: AssistantDeps) {
         if (date && message.date?.kind === "date") state.entities.date = date;
       }
       if (ctx.intent === null) return { descriptor: fixedReply(message.help ? "answer.help" : "question.rephrase", ctx.language), ctx };
-      return { descriptor: await settle(ctx), ctx };
+      return { descriptor: reading ? await settleAsPatient(ctx, reading, openIntent) : await settle(ctx), ctx };
     } catch (error) {
       if (error instanceof AppError && error.code === "CHOICE_NOT_OFFERED") throw error;
       // A read failed (database, or a record that vanished mid-turn), or something unexpected. Only a code is logged.

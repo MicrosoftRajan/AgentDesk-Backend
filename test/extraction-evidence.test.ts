@@ -103,7 +103,12 @@ describe("boundaries (plan 84)", () => {
 
   it("the contract imports no database, reader, writer, setting or provider client, and prints nothing", () => {
     /* Plan 88: only the file that asks a model may use the provider layer, and never a named provider. */
-    const asksAModel: Record<string, string[]> = { "extraction.request.ts": ["../../../services/llm/provider", "../../../services/llm/turn", "./extraction.prompt", "./extraction.schema", "./extraction.validate"] };
+    const asksAModel: Record<string, string[]> = {
+      "extraction.request.ts": ["../../../services/llm/provider", "../../../services/llm/turn", "./extraction.prompt", "./extraction.schema", "./extraction.validate"],
+      /* Plan 98: built from the same contract, for a patient's own visits. */
+      "patient.contract.ts": ["./extraction.schema", "./extraction.validate", "./patient.rules"],
+      "patient.gate.ts": ["./patient.rules"],
+    };
     for (const file of readdirSync(dir)) {
       const code = readFileSync(join(dir, file), "utf8");
       const values = [...code.matchAll(/^import (?!type)[^;]*from "([^"]+)"/gm)].map((m) => m[1]!);

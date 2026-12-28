@@ -14,7 +14,9 @@ import type { Language } from "./assistant.normalize";
 import { isFrontDesk, matchSlot, nearestTimes } from "./assistant.decision";
 import type { ReplyDescriptor, ReplyTemplateKey } from "./reply-descriptor";
 import { REPLY_TEMPLATES } from "./reply-descriptor";
-import { MAX_ROWS } from "./tools/clinic";
+import type { Said } from "./extraction/patient.gate";
+import { sameName } from "./extraction/patient.rules";
+import { MAX_ROWS, type AppointmentRow } from "./tools/clinic";
 import { assignHandle, resolveHandle } from "./tools/handles";
 import { resolveDate, type ToolContext } from "./tools/registry";
 import type { ToolName } from "./tools/specs";
@@ -24,6 +26,8 @@ export type FlowContext = ToolContext & {
   language: Language;
   /* Times the user asked for in this message (two for an ambiguous hour). */
   timeOptions: string[];
+  /* Plan 98, patients only: what the message says about the visit to cancel or move. */
+  said?: Said;
   /* Runs a read the flow needs itself, recording it in the request metrics. */
   track: <T>(name: ToolName, run: () => Promise<T>) => Promise<T>;
 };
@@ -95,8 +99,59 @@ async function slotFor(ctx: FlowContext, doctorHandle: string, exclude?: { date:
   return { ask: reply(ctx, "question.which_slot", { args: { doctor: doctorHandle, date: when.date, time: asked }, choices: (both.length > 1 ? both : nearestTimes(times, wanted, MAX_CHOICES)).map(slot) }) };
 }
 
+/* ---- A patient's own visits (plan 98) --------------------------------------------------------------- */
+
+const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+
+/* Scheduled, and not started yet: the appointment API refuses the others. */
+function notStarted(ctx: FlowContext, row: AppointmentRow): boolean {
+  if (row.status !== "scheduled" || row.date < ctx.today) return false;
+  return row.date > ctx.today || minutesOf(row.startTime) > ctx.reader.now().minutes;
+}
+
+function fitsWhatWasSaid({ said }: FlowContext, row: AppointmentRow): boolean {
+  if (!said) return true;
+  if (said.date && said.date !== row.date) return false;
+  if (said.times.length > 0 && !said.times.includes(row.startTime)) return false;
+  return said.doctors.length === 0 || said.doctors.some((d) => row.doctorName.split(" ").some((w) => sameName(w, d)));
+}
+
+/* Read as the caller, so only their own visits can be in it. */
+async function ownVisits(ctx: FlowContext): Promise<Array<{ handle: string; row: AppointmentRow }>> {
+  const rows = await ctx.track("list_appointments", () => ctx.reader.listAppointments({ upcomingOnly: true }));
+  return rows.filter((row) => notStarted(ctx, row)).slice(0, MAX_ROWS).map((row) => {
+    assignHandle(ctx.state, { type: "doctor", id: row.doctorId });
+    return { row, handle: assignHandle(ctx.state, { type: "appointment", id: row.id }) };
+  });
+}
+
+const askVisit = (ctx: FlowContext, visits: ReadonlyArray<{ handle: string }>) =>
+  reply(ctx, "question.which_appointment", visits.length > 0 ? { choices: visits.map((v) => v.handle) } : { args: { count: 0 } });
+
+/* The patient picks the visit, even when there is only one: the message left a doubt. */
+export async function askWhichVisit(ctx: FlowContext): Promise<ReplyDescriptor> {
+  ctx.state.entities.appointment = undefined;
+  return askVisit(ctx, await ownVisits(ctx));
+}
+
+/* The remembered visit, or the only one that fits the message. A visit that doesn't fit is offered, never taken. */
+async function ownAppointmentFor(ctx: FlowContext): Promise<{ handle: string } | { ask: ReplyDescriptor }> {
+  const e = ctx.state.entities;
+  const chosen = resolveHandle(ctx.state, e.appointment, "appointment");
+  const [row] = chosen ? await ctx.reader.appointments([chosen.id]) : [];
+  if (row && notStarted(ctx, row) && fitsWhatWasSaid(ctx, row)) return { handle: e.appointment! };
+  e.appointment = undefined;
+
+  const visits = await ownVisits(ctx);
+  const fitting = visits.filter((v) => fitsWhatWasSaid(ctx, v.row));
+  if (fitting.length !== 1) return { ask: askVisit(ctx, fitting.length > 0 ? fitting : visits) };
+  e.appointment = fitting[0]!.handle;
+  return { handle: e.appointment };
+}
+
 /* The appointment a reschedule or cancel is about: remembered, the only match, or a choice. */
 async function appointmentFor(ctx: FlowContext): Promise<{ handle: string } | { ask: ReplyDescriptor }> {
+  if (ctx.role === "patient") return ownAppointmentFor(ctx);
   const { state } = ctx;
   const today = ctx.today;
   const usable = async (handle: string | undefined) => {
@@ -222,10 +277,11 @@ async function listAppointments(ctx: FlowContext): Promise<ReplyDescriptor> {
     });
   }
   const patient = resolveHandle(state, state.entities.patient, "patient");
-  const when = resolveDate(ctx, {}, !patient);
+  const own = ctx.role === "patient"; // no date means every upcoming visit, not only today's
+  const when = resolveDate(ctx, {}, !patient && !own);
   const date = when ? ("date" in when ? when.date : when.outside) : undefined;
   const rows = await ctx.track("list_appointments", () =>
-    ctx.reader.listAppointments({ patientId: patient?.id, date, upcomingOnly: !!patient && !date }),
+    ctx.reader.listAppointments({ patientId: patient?.id, date, upcomingOnly: (!!patient || own) && !date }),
   );
   const handles = rows.slice(0, MAX_ROWS).map((a) => {
     assignHandle(state, { type: "doctor", id: a.doctorId });

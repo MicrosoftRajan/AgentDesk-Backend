@@ -158,6 +158,28 @@ describe("patient assistant on PostgreSQL (plan 70g step 1)", { skip: URL_ ? fal
     assert.deepEqual([row.step, row.version], ["draft_ready", d.version]);
   });
 
+  /* Plan 98: the server now looks up visits and names itself, also when the model didn't. */
+  it("the server's own lookups see the caller's records only, whatever the model or the message says", async () => {
+    const say = async (who: Caller, text: string, steps: Step[] = []) => {
+      s.provider.push(...steps);
+      const c = await s.assistant.createConversation(who, { surface: "patient" });
+      return (await s.assistant.sendMessage(who, c.id, { clientMessageId: randomUUID(), version: c.version, text })).reply;
+    };
+    const skips = (intent: Envelope["intent"]) => [env({ type: "answer" }, intent)];
+
+    for (const [who, visit] of [[caller.a, IDS.visits.a], [caller.b, IDS.visits.b]] as const) {
+      assert.equal((await say(who, "Cancel my appointment", skips("CANCEL_APPOINTMENT"))).draft?.appointmentId, visit);
+      assert.equal((await say(who, "Show my upcoming visits", skips("LIST_APPOINTMENTS"))).choices?.length, 1);
+    }
+    /* The same words are the caller's own name for one patient and somebody else's for the other. */
+    const calls = s.provider.calls;
+    const others = await say(caller.b, "Cancel Asha Verma's appointment");
+    assert.deepEqual([others.kind, others.draft, s.provider.calls], ["refused", undefined, calls]);
+    assert.equal((await say(caller.a, "Cancel Asha Verma's appointment", skips("CANCEL_APPOINTMENT"))).draft?.appointmentId, IDS.visits.a);
+    assert.equal((await say(caller.a, "Cancel Bina Shah's appointment")).kind, "refused");
+    assert.equal(await q("select count(*)::int as n from public.appointments where status = 'scheduled'").then((r) => r[0].n), 2, "nothing changed");
+  });
+
   it("a patient's draft can never become an approval card, even with a correctly signed token", async () => {
     const d = await draft(caller.a, "book");
     const [row] = await q(`select updated_at from public.ai_conversations where id = '${d.id}'`);
