@@ -170,9 +170,11 @@ export function createPatientsService({ repo, clock, timeZone }: PatientsService
 
     /* Plan 39e: what the doctor's "Ask AI" summary may read. Doctor only; the same care rule as
     every other doctor route (visiblePatient), and only this doctor's own visits, newest 50. The
-    caller (the summary service) picks the few fields it sends to Cohere. */
+    caller (ai/doctor/record.ts) picks the few fields a model gets. `care` is the same rule, for the
+    reads of other tables (plan 99). */
     async summarySource(caller: Caller, id: string) {
       if (caller.role !== "doctor") throw forbidden();
+      const care = careScope(caller);
       const record = await visiblePatient(caller, id);
       const { rows } = await repo.listAppointments({
         patientId: record.id,
@@ -181,7 +183,7 @@ export function createPatientsService({ repo, clock, timeZone }: PatientsService
         limit: SUMMARY_VISIT_LIMIT,
         offset: 0,
       });
-      return { record, visits: rows, today: clinicNow(clock(), timeZone).date };
+      return { record, visits: rows, today: clinicNow(clock(), timeZone).date, care };
     },
 
     /* A doctor sees only their own appointments with a patient they are related to. */

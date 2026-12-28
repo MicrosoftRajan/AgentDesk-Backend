@@ -18,10 +18,13 @@
     "chat:bench": "tsx scripts/conversation-bench.ts",
     "patient:bench": "tsx scripts/patient-bench.ts",
     "patient:blind": "tsx scripts/patient-blind.ts",
+    "doctor:bench": "tsx scripts/doctor-bench.ts",
+    "doctor:blind": "tsx scripts/doctor-blind.ts",
     "chat:blind": "tsx scripts/blind-conversations.ts",
     "blind:template": "tsx scripts/blind-set.ts template",
     "blind:check": "tsx scripts/blind-set.ts check",
     "blind:convert": "tsx scripts/blind-set.ts convert",
+    "dev:local-ai": "tsx scripts/dev-local-ai.ts",
     "eval:ai": "tsx eval/run.ts",
     "eval:extraction": "tsx eval/extraction/run.ts",
     "hf:verify": "tsx scripts/hf-verify.ts"

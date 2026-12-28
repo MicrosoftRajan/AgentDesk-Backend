@@ -34,6 +34,7 @@ export type ErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "AI_UNAVAILABLE"
   | "AI_SUMMARY_FAILED"
+  | "AI_QUESTION_FAILED"
   /* Plan 40: staff accounts. */
   | "STAFF_NOT_FOUND"
   | "SELF_ROLE_CHANGE"

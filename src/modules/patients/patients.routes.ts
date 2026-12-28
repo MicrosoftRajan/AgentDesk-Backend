@@ -3,8 +3,9 @@ import type { Protection } from "../../middleware/protect";
 import type { UserRole } from "../../models/enums";
 import { createPatientsController } from "./patients.controller";
 import type { PatientSummaryService } from "../ai/patient-summary.service";
+import type { DoctorQuestionService } from "../ai/doctor/question.service";
 import type { PatientsService } from "./patients.service";
-import { appointmentsQuery, emptyBody, idParams, patientSchemas, searchPatientsQuery } from "./patients.validation";
+import { appointmentsQuery, emptyBody, idParams, patientSchemas, questionBody, searchPatientsQuery } from "./patients.validation";
 
 const FRONT_DESK = ["admin", "receptionist"] as const satisfies readonly UserRole[];
 /* Roles that may open a patient by ID. The service narrows a doctor to related patients. */
@@ -17,12 +18,14 @@ export function createPatientsRouter(deps: {
   service: PatientsService;
   /* Plan 39e. Absent → no summary route. */
   summary?: PatientSummaryService;
+  /* Plan 99. */
+  questions?: DoctorQuestionService;
   protection: Protection;
   clock: () => Date;
   timeZone: string;
 }): Router {
   const { protectedRouter, protect } = deps.protection;
-  const c = createPatientsController(deps.service, deps.summary);
+  const c = createPatientsController(deps.service, deps.summary, deps.questions);
   const s = patientSchemas(deps.clock, deps.timeZone);
   const router = protectedRouter();
 
@@ -41,6 +44,10 @@ export function createPatientsRouter(deps: {
   service. POST because every call is audited and costs a Cohere request. */
   if (deps.summary) {
     router.post("/:id/ai-summary", ...protect(["doctor"], { params: idParams, body: emptyBody }), c.aiSummary);
+  }
+  /* Plan 99: a doctor's question about this patient. 503 unless the doctor's AI is the local model. */
+  if (deps.questions) {
+    router.post("/:id/ai-question", ...protect(["doctor"], { params: idParams, body: questionBody }), c.aiQuestion);
   }
 
   return router;

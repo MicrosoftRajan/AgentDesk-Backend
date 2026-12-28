@@ -86,6 +86,10 @@ export class FakeMedicalRecordsRepository implements MedicalRecordsRepository {
     return this.care.some((c) => c.patientId === patientId && c.doctorProfileId === care.doctorProfileId && c.date >= care.since);
   }
 
+  async listReadyForDoctor(patientId: string, care: CareScope, limit: number) {
+    return this.cares(patientId, care) ? this.listReady(patientId, limit, 0) : { rows: [], total: 0 };
+  }
+
   async doctorCares(patientId: string, care: CareScope) {
     return this.cares(patientId, care);
   }

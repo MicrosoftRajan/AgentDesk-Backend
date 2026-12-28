@@ -1,5 +1,7 @@
-/* Plans 91 and 98: the only place that turns AI_STAFF_PROVIDER and AI_PATIENT_PROVIDER into a provider.
+/* Plans 91, 98 and 99: the only place that turns AI_STAFF_PROVIDER, AI_PATIENT_PROVIDER and AI_DOCTOR_PROVIDER
+into a provider.
 There is no fallback: when the local model fails, nothing is sent to Cohere. */
+import type { DoctorProviderEnv } from "../../config/doctor-provider-env";
 import type { PatientProviderEnv } from "../../config/patient-provider-env";
 import type { StaffProviderEnv } from "../../config/staff-provider-env";
 import { createLocalProvider } from "./local.adapter";
@@ -37,6 +39,11 @@ export function createPatientExtraction(env: PatientProviderEnv, fetchImpl?: typ
   return env.provider === "cohere" ? undefined : { ...createLocal(env, fetchImpl), draftsCanBeConfirmed: LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED };
 }
 
+/* And for the doctor's Ask AI, which has no drafts and so no lock: it can only show lines of the record. */
+export function createDoctorLocal(env: DoctorProviderEnv, fetchImpl?: typeof fetch): LocalExtraction | undefined {
+  return env.provider === "cohere" ? undefined : createLocal(env, fetchImpl);
+}
+
 function createLocal(env: Extract<StaffProviderEnv, { provider: "local" }>, fetchImpl?: typeof fetch): LocalExtraction {
   const { maxTokens, temperature, ...settings } = env.local;
   const breaker = new CircuitBreaker();
@@ -46,7 +53,7 @@ function createLocal(env: Extract<StaffProviderEnv, { provider: "local" }>, fetc
 }
 
 /* For the start-up log: features and provider names, no setting's value. */
-export const describeProviders = (staff: StaffProviderEnv, cohere: boolean, patients: PatientProviderEnv = { provider: "cohere" }): string => {
+export const describeProviders = (staff: StaffProviderEnv, cohere: boolean, patients: PatientProviderEnv = { provider: "cohere" }, doctors: DoctorProviderEnv = { provider: "cohere" }): string => {
   const off = cohere ? "cohere" : "off";
-  return `[ai] staff assistant: ${staff.provider === "local" ? "local (development only, drafts can't be sent)" : off}; patient assistant: ${patients.provider === "local" ? "local (development only, drafts can't be confirmed)" : off}; doctor summary: ${off}`;
+  return `[ai] staff assistant: ${staff.provider === "local" ? "local (development only, drafts can't be sent)" : off}; patient assistant: ${patients.provider === "local" ? "local (development only, drafts can't be confirmed)" : off}; doctor summary: ${doctors.provider === "local" ? "local (development only)" : off}`;
 };

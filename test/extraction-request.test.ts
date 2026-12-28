@@ -165,9 +165,9 @@ describe("boundaries (plan 88)", () => {
     assert.ok(others.length > 50);
     const users = others.filter((f) => /local-llm-env|local\.adapter|extraction\.request|extraction\.prompt|LOCAL_LLM_/.test(code(f)));
     assert.deepEqual(users.sort(), ["config/staff-provider-env.ts", "modules/ai/assistant.service.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/patient-turn.ts", "services/llm/select.ts"]);
-    const selecting = others.filter((f) => /create(?:Staff|Patient)Extraction|parse(?:Staff|Patient)?ProviderEnv/.test(code(f)));
-    assert.deepEqual(selecting.sort(), ["config/patient-provider-env.ts", "config/staff-provider-env.ts", "index.ts", "services/llm/select.ts"]);
-    for (const f of ["services/llm/select.ts", "config/patient-provider-env.ts", "modules/ai/understanding/patient-turn.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/resolve.ts", "modules/ai/understanding/answer.ts"]) assert.doesNotMatch(code(f), /cohere\.adapter|services\/cohere|drizzle|repository|writer|process\.env|console\./, f);
+    const selecting = others.filter((f) => /create(?:Staff|Patient)Extraction|createDoctorLocal|parse(?:Staff|Patient|Doctor)?ProviderEnv/.test(code(f)));
+    assert.deepEqual(selecting.sort(), ["config/doctor-provider-env.ts", "config/patient-provider-env.ts", "config/staff-provider-env.ts", "index.ts", "services/llm/select.ts"]);
+    for (const f of ["services/llm/select.ts", "config/patient-provider-env.ts", "config/doctor-provider-env.ts", "modules/ai/doctor/ask-local.ts", "modules/ai/doctor/question.contract.ts", "modules/ai/doctor/summary.contract.ts", "modules/ai/understanding/patient-turn.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/resolve.ts", "modules/ai/understanding/answer.ts"]) assert.doesNotMatch(code(f), /cohere\.adapter|services\/cohere|drizzle|repository|writer|process\.env|console\./, f);
   });
   it("the new files reach no database, route, record or Cohere client", () => {
     for (const f of NEW) {

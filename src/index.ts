@@ -34,7 +34,8 @@ import { draftTokenKey } from "./modules/ai/assistant.draft-token";
 import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
 import { createCohereProvider } from "./services/llm/cohere.adapter";
 import { CircuitBreaker, withResilience } from "./services/llm/resilience";
-import { createPatientExtraction, createStaffExtraction, describeProviders } from "./services/llm/select";
+import { createDoctorLocal, createPatientExtraction, createStaffExtraction, describeProviders } from "./services/llm/select";
+import { parseDoctorProviderEnv, type DoctorProviderEnv } from "./config/doctor-provider-env";
 import { parsePatientProviderEnv, type PatientProviderEnv } from "./config/patient-provider-env";
 import { parseStaffProviderEnv, type StaffProviderEnv } from "./config/staff-provider-env";
 import { createAsrService } from "./modules/asr/asr.service";
@@ -44,6 +45,7 @@ let env: Env;
 let authEnv: AuthEnv;
 let staffProvider: StaffProviderEnv;
 let patientProvider: PatientProviderEnv;
+let doctorProvider: DoctorProviderEnv;
 
 try {
   const issues: string[] = [];
@@ -62,11 +64,14 @@ try {
   const parsedStaffProvider = attempt(() => parseStaffProviderEnv(process.env));
   // Plan 98: the same for patients, with its own setting.
   const parsedPatientProvider = attempt(() => parsePatientProviderEnv(process.env));
-  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedStaffProvider || !parsedPatientProvider) throw new EnvValidationError(issues);
+  // Plan 99: the same for the doctor's Ask AI.
+  const parsedDoctorProvider = attempt(() => parseDoctorProviderEnv(process.env));
+  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedStaffProvider || !parsedPatientProvider || !parsedDoctorProvider) throw new EnvValidationError(issues);
   env = parsedEnv;
   authEnv = parsedAuthEnv;
   staffProvider = parsedStaffProvider;
   patientProvider = parsedPatientProvider;
+  doctorProvider = parsedDoctorProvider;
 } catch (error) {
   if (!(error instanceof EnvValidationError)) throw error;
   console.error(error.message);
@@ -112,10 +117,11 @@ const aiBreaker = new CircuitBreaker();
 const aiProvider = env.COHERE_API_KEY
   ? withResilience(createCohereProvider({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL }), { breaker: aiBreaker })
   : undefined;
-// Plans 91 and 98: undefined unless AI_STAFF_PROVIDER or AI_PATIENT_PROVIDER is local. There is no fallback to Cohere.
+// Plans 91, 98 and 99: undefined unless AI_STAFF_PROVIDER, AI_PATIENT_PROVIDER or AI_DOCTOR_PROVIDER is local. There is no fallback to Cohere.
 const staffExtraction = createStaffExtraction(staffProvider);
 const patientExtraction = createPatientExtraction(patientProvider);
-console.info(describeProviders(staffProvider, aiProvider !== undefined, patientProvider));
+const doctorLocal = createDoctorLocal(doctorProvider);
+console.info(describeProviders(staffProvider, aiProvider !== undefined, patientProvider, doctorProvider));
 const aiConversations = createDrizzleConversationsRepository(database.db);
 const aiActions = createDrizzleActionsRepository(database.db);
 const liveHub = createLiveHub();
@@ -168,7 +174,11 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     // Plan 39e: no key → the summary route answers 503 and the app shows "not available yet".
     summary: {
       audit: createDrizzleSummaryAuditRepository(database.db),
-      summarizer: env.COHERE_API_KEY
+      // Plan 99: with the local model, the Cohere client for doctors isn't even created.
+      local: doctorLocal,
+      prescriptions: createDrizzlePrescriptionsRepository(database.db),
+      reports: medicalRecords.repo,
+      summarizer: env.COHERE_API_KEY && !doctorLocal
         ? createCohereSummarizer({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL })
         : undefined,
       model: env.COHERE_MODEL,

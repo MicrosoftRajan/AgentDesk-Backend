@@ -17,7 +17,9 @@ import type { SummaryAuditRepository } from "../src/modules/ai/summary-audit.rep
 import { createCohereSummarizer, SummarizerError, type Summarizer, type SummaryPrompt } from "../src/services/cohere";
 import { signAccessToken } from "../src/utils/jwt";
 import { FakeAuthRepository } from "./helpers/fake-auth-repository";
+import { FakeMedicalRecordsRepository } from "./helpers/fake-medical-records-repository";
 import { FakePatientsRepository, type AppointmentRow } from "./helpers/fake-patients-repository";
+import { FakePrescriptionsRepository } from "./helpers/fake-prescriptions-repository";
 
 const SECRET = new TextEncoder().encode("test-secret-that-is-long-enough-0123456789");
 /* Thursday 2026-11-26, 10:50 in Asia/Kolkata. */
@@ -138,7 +140,7 @@ async function startApp(options: { summarizer?: FakeSummarizer | "none"; limit?:
       repo,
       clock: () => NOW,
       timeZone: TZ,
-      summary: { audit, summarizer, model: "configured-model", clock: () => now, limit: options.limit },
+      summary: { audit, summarizer, model: "configured-model", clock: () => now, limit: options.limit, prescriptions: new FakePrescriptionsRepository(), reports: new FakeMedicalRecordsRepository() },
     },
   });
   const server = app.listen(0, "127.0.0.1");
@@ -277,12 +279,14 @@ describe("patient AI summary API (plan 39e)", () => {
       ]);
       assert.deepEqual(summary.sections.consultations.map((i: Json) => i.text), ["Chest pain review was completed.", "The follow-up was missed."]);
       assert.deepEqual(summary.sections.consultations[0].sources, [{ type: "visit", date: "2026-06-10", startTime: "10:00", status: "completed" }]);
-      assert.deepEqual(summary.sections.reportsAndObservations, []);
-      assert.deepEqual(summary.sections.prescriptions, []);
+      // Plan 99: an empty section says why, and prescriptions come from the server.
+      assert.deepEqual(summary.sections.reportsAndObservations.map((i: Json) => [i.origin, i.text]), [["record", "The AI found no observations in the medical notes. Check the notes."]]);
+      assert.deepEqual(summary.sections.prescriptions.map((i: Json) => [i.origin, i.text]), [["record", "No prescriptions are saved from your visits. Other doctors' prescriptions aren't shown here."]]);
       assert.deepEqual(
         summary.sections.missingOrConflicting.map((i: Json) => [i.origin, i.text]),
         [
-          ["record", "Prescriptions and lab or imaging reports aren't recorded in AgentDesk yet."],
+          ["record", "AgentDesk has no separate fields for allergies, diagnoses or test results. If they aren't in the medical notes, ask the patient."],
+          ["record", "3 AI statements were left out because they couldn't be matched to the record."],
           ["ai", "No outcome recorded for the chest pain review."],
         ],
       );
@@ -437,8 +441,8 @@ describe("patient-summary helpers", () => {
     const { labels } = buildSummaryInput(source({ medicalNotes: "x" }));
     assert.throws(() => parseSummaryOutput("hello", labels), /not a valid summary/);
     const ok = parseSummaryOutput('```json\n{"medicalHistory":[{"text":"A","sources":["NOTES"]}]}\n```', labels);
-    assert.equal(ok.medicalHistory.length, 1);
-    assert.deepEqual(ok.consultations, []);
+    assert.equal(ok.sections.medicalHistory.length, 1);
+    assert.deepEqual(ok.sections.consultations, []);
   });
 });
 

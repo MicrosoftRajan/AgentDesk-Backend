@@ -420,6 +420,7 @@ Mounted only when the assistant is configured. All responses send `Cache-Control
 | `POST` | `/api/v1/ai/actions/:id/approve` | admin, never the sender | Save the change and approve the card |
 | `POST` | `/api/v1/ai/actions/:id/reject` | admin, never the sender | Reject the card, with an optional note |
 | `POST` | `/api/v1/patients/:id/ai-summary` | doctor | Read-only patient summary (plan 39e) |
+| `POST` | `/api/v1/patients/:id/ai-question` | doctor | A question about the patient's record, answered with lines of it (plan 99). Only with `AI_DOCTOR_PROVIDER=local` |
 
 Anyone other than the owner who opens a conversation gets `404`.
 
@@ -481,6 +482,7 @@ Fill in `.env`. **Never commit it.** Every variable is described in [`.env.examp
 | `AI_PROVIDER` | `cohere` only |
 | `AI_PATIENT_ASSISTANT` | `1` opens the patient assistant. Default `0` (`403 AI_SURFACE_NOT_AVAILABLE`). |
 | `AI_PATIENT_PROVIDER` | Which model reads patients' messages: `cohere` (default) or `local`. `local` is for development with made-up data; it is refused in production, with `ASR_URL`, with a database that isn't on this computer, and together with `AI_STAFF_PROVIDER=local`. |
+| `AI_DOCTOR_PROVIDER` | The same for a doctor's Ask AI: `cohere` (default) or `local`, with the same refusals. `local` also opens questions about the patient. Only one of the three can be `local`. |
 | `HF_TOKEN`, `HF_MODEL`, `HF_BASE_URL`, `HF_CAPABILITIES` | Eval and `hf:verify` only. The server doesn't use them. Prefer exporting them in your shell. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Medical-record file storage (optional; set both or neither) |
 | `CORS_ALLOWED_ORIGINS` | **Required.** Browser origins for CORS and the live WebSocket, comma-separated, no path, never `*` |
