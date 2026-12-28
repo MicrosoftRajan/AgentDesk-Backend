@@ -104,7 +104,7 @@ async function slotFor(ctx: FlowContext, doctorHandle: string, exclude?: { date:
 const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 
 /* Scheduled, and not started yet: the appointment API refuses the others. */
-function notStarted(ctx: FlowContext, row: AppointmentRow): boolean {
+export function notStarted(ctx: FlowContext, row: AppointmentRow): boolean {
   if (row.status !== "scheduled" || row.date < ctx.today) return false;
   return row.date > ctx.today || minutesOf(row.startTime) > ctx.reader.now().minutes;
 }

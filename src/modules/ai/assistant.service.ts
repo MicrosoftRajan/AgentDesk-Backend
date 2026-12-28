@@ -21,7 +21,8 @@ lifted, such a draft is only shown: no token, not saved as a draft, so it can't 
 
 Plan 98: a patient's message is also read by the server (extraction/patient.gate.ts). Requests for someone
 else, emergencies and medical questions are answered without the model, and no draft is made for an action
-the message doesn't ask for.
+the message doesn't ask for. With AI_PATIENT_PROVIDER=local, understanding/patient-turn.ts reads the message; while the
+patients' lock is on, the app gets the draft's sentence without the draft, so there is nothing to confirm.
 
 Never logged: the message, prompts, model replies, tool arguments or results, names, tokens. The one
 log line per turn carries counts, codes and ids only. No lock is held during the model call. */
@@ -29,7 +30,7 @@ import { errorCode } from "../../common/error-code";
 import { AppError } from "../../common/http";
 import type { UserRole } from "../../models/enums";
 import type { CircuitBreaker } from "../../services/llm/resilience";
-import type { StaffExtraction } from "../../services/llm/select";
+import type { PatientExtraction, StaffExtraction } from "../../services/llm/select";
 import { isLlmError, type LlmMessage, type LlmProvider } from "../../services/llm/provider";
 import { requestEnvelope } from "../../services/llm/turn";
 import { ENVELOPE, type Envelope } from "./assistant.envelope";
@@ -40,6 +41,7 @@ import { namesBoth, readMove, type Move } from "./assistant.move";
 import { normalizeMessage, timeOptions, type Language } from "./assistant.normalize";
 import { plannerSystemPrompt } from "./assistant.prompts";
 import type { ExtractionMeta } from "./extraction/extraction.request";
+import type { Known } from "./extraction/patient.rules";
 import { checkIntent, readPatientMessage, saidAboutVisit, type PatientReading } from "./extraction/patient.gate";
 import { fixedReply, renderReply, type RenderedReply } from "./assistant.replies";
 import type { ConversationStateValue, Surface } from "./conversation.state";
@@ -50,6 +52,7 @@ import { assignHandle, resolveHandle } from "./tools/handles";
 import { isReadTool, resolveDate, runReadTool, ToolNotFound } from "./tools/registry";
 import type { ToolName } from "./tools/specs";
 import { continueAfterChoice, runExtractionTurn } from "./understanding/extraction-turn";
+import { runPatientTurn } from "./understanding/patient-turn";
 
 export type Caller = { userId: string; role: UserRole };
 
@@ -68,6 +71,8 @@ export type AssistantDeps = {
   breaker?: Pick<CircuitBreaker, "state">;
   /* Plan 91: set only with AI_STAFF_PROVIDER=local. Then staff messages go to it and never to provider. */
   staffExtraction?: StaffExtraction;
+  /* Plan 98: the same for patients, with AI_PATIENT_PROVIDER=local. */
+  patientExtraction?: PatientExtraction;
   /* Migration 011 is present (read once at startup, plan 70d Q1: a soft gate). */
   schemaReady: () => boolean;
   /* Plan 70g (Q3): AI_PATIENT_ASSISTANT=1. Closed when absent. */
@@ -112,7 +117,9 @@ export function createAssistantService(deps: AssistantDeps) {
   const log = deps.log ?? ((line: string) => console.info(line));
 
   /* Each surface depends only on its own model. */
-  const localFor = (surface: Surface) => (surface === "staff" ? deps.staffExtraction : undefined);
+  const localFor = (surface: Surface) => (surface === "staff" ? deps.staffExtraction : surface === "patient" ? deps.patientExtraction : undefined);
+  /* The locks in services/llm/select.ts: such a draft is shown and forgotten. */
+  const isLocked = (surface: Surface) => (surface === "staff" ? deps.staffExtraction?.draftsCanBeSent === false : surface === "patient" && deps.patientExtraction?.draftsCanBeConfirmed === false);
   const available = (surface: Surface) => {
     const local = localFor(surface);
     if (local) return deps.schemaReady() && local.breaker.state !== "open";
@@ -152,7 +159,12 @@ export function createAssistantService(deps: AssistantDeps) {
       descriptor.kind === "draft" && conversation.step === "draft_ready" && isFrontDesk(caller.role)
         ? issueDraftToken(deps.draftKey, { conversationId: conversation.id, version: conversation.version, updatedAt: conversation.updatedAt })
         : undefined;
-    return renderReply({ descriptor, state: conversation.state, reader: deps.readerFor(caller), role: caller.role, draftToken });
+    const reply = await renderReply({ descriptor, state: conversation.state, reader: deps.readerFor(caller), role: caller.role, draftToken });
+    /* The app offers Confirm for every patient draft it gets, so it only gets one that may be confirmed. A
+    locked draft is never "draft_ready", so it stays hidden after a switch back to Cohere as well. */
+    if (caller.role !== "patient" || !reply.draft || (conversation.step === "draft_ready" && !isLocked("patient"))) return reply;
+    const { draft: _locked, ...sentence } = reply;
+    return sentence;
   }
 
   /* What the model is told about the conversation: handles with short labels, the task and what the
@@ -276,11 +288,12 @@ export function createAssistantService(deps: AssistantDeps) {
 
   /* Plan 98: what the server itself makes of a patient's message. The doctors and the patient's own name are
   only read when the words alone leave a doubt. */
-  async function readAsPatient(ctx: FlowContext, text: string, open: ConversationRecord["intent"]): Promise<PatientReading> {
+  async function readAsPatient(ctx: FlowContext, text: string, open: ConversationRecord["intent"]): Promise<{ reading: PatientReading; known: Known }> {
     const first = readPatientMessage(text, ctx.today, open);
-    if (first.whose === "own" || (first.refusal !== null && first.refusal !== "refused.not_allowed")) return first;
+    if (first.whose === "own" || (first.refusal !== null && first.refusal !== "refused.not_allowed")) return { reading: first, known: {} };
     const [ownName, doctors] = await Promise.all([ctx.reader.ownName(), ctx.reader.listDoctors()]);
-    return readPatientMessage(text, ctx.today, open, { ownName, doctors: doctors.map((d) => d.fullName) });
+    const known = { ownName, doctors: doctors.map((d) => d.fullName) };
+    return { reading: readPatientMessage(text, ctx.today, open, known), known };
   }
 
   /* The next step of a patient's request, once the model's intent agrees with the message. Otherwise the
@@ -399,7 +412,7 @@ export function createAssistantService(deps: AssistantDeps) {
         },
       ].slice(-MAX_TURNS_REMEMBERED);
       /* Plan 93, the safety lock: this draft is shown and forgotten. */
-      const showOnly = descriptor.kind === "draft" && localFor(conversation.surface)?.draftsCanBeSent === false;
+      const showOnly = descriptor.kind === "draft" && isLocked(conversation.surface);
       const state: ConversationStateValue = {
         ...ctx.state,
         turns,
@@ -554,7 +567,8 @@ export function createAssistantService(deps: AssistantDeps) {
 
       /* Plan 98: the same checks for every model, so not only on Cohere's path. */
       const openIntent = conversation.step === "idle" || otherPath ? null : conversation.intent;
-      const reading = caller.role === "patient" ? await readAsPatient(ctx, text, openIntent) : null;
+      const asPatient = caller.role === "patient" ? await readAsPatient(ctx, text, openIntent) : null;
+      const reading = asPatient?.reading;
       if (reading?.refusal) {
         drop(ctx);
         return { descriptor: fixedReply(reading.refusal, ctx.language), ctx };
@@ -571,11 +585,13 @@ export function createAssistantService(deps: AssistantDeps) {
             metrics.inputTokens = meta.inputTokens ?? 0;
             metrics.outputTokens = meta.outputTokens ?? 0;
           };
-          return { descriptor: await runExtractionTurn(ctx, local, {
+          const input = {
             text, message, signal, onModel, asked: open, shown: otherPath ? undefined : conversation.lastReply?.draft,
             onUnread: () => void (unread = true),
-            note: (code) => void (metrics.notes = [...(metrics.notes ?? []), code].slice(0, 12)),
-          }), ctx };
+            note: (code: string) => void (metrics.notes = [...(metrics.notes ?? []), code].slice(0, 12)),
+          };
+          if (asPatient) return { descriptor: await runPatientTurn(ctx, deps.patientExtraction!, { ...input, ...asPatient }), ctx };
+          return { descriptor: await runExtractionTurn(ctx, deps.staffExtraction!, input), ctx };
         }
         descriptor = await runModel(ctx, text, { medical: message.medical, languageKnown: message.language !== null, date, times, move: readMove(message.plain, today) }, conversation.intent, metrics, signal);
       } catch (error) {

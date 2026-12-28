@@ -1,7 +1,7 @@
 /* Plans 91 and 93: which patient, doctor or visit a checked name means. The lookup runs with the caller's
 own access (tools/clinic.ts). A record is taken only when it is the one clear match; anything else is
 returned as choices. The closest match is never taken. */
-import type { FlowContext } from "../assistant.flow";
+import { notStarted, type FlowContext } from "../assistant.flow";
 import { hasDevanagari } from "../assistant.normalize";
 import { fixedReply } from "../assistant.replies";
 import type { ReplyDescriptor } from "../reply-descriptor";
@@ -78,15 +78,18 @@ so the visit is always shown and never taken. */
 export type SaidAboutVisit = { date?: string; times?: string[]; specialization?: string; unchecked: boolean };
 
 /* The visit a cancel or a move is about. Null: it is settled, or the patient has none (the flow says so).
-Otherwise the question. state.entities.doctor, when set, is the doctor the message named. */
+Otherwise the question. state.entities.doctor, when set, is the doctor the message named.
+A patient has no patient handle: the reader only returns the caller's own visits (plan 98). */
 export async function resolveVisit(ctx: FlowContext, said: SaidAboutVisit): Promise<ReplyDescriptor | null> {
   const { state, reader } = ctx;
   state.entities.appointment = undefined;
-  const patient = resolveHandle(state, state.entities.patient, "patient");
-  if (!patient) return fixedReply("question.which_patient", ctx.language);
+  const own = ctx.role === "patient";
+  const patient = own ? undefined : resolveHandle(state, state.entities.patient, "patient");
+  if (!own && !patient) return fixedReply("question.which_patient", ctx.language);
   const doctor = resolveHandle(state, state.entities.doctor, "doctor");
-  const listed = await ctx.track("list_appointments", () => reader.listAppointments({ patientId: patient.id, upcomingOnly: true }));
-  const rows = listed.filter((a) => a.patientId === patient.id && a.status === "scheduled" && a.date >= ctx.today).slice(0, MAX_ROWS);
+  const listed = await ctx.track("list_appointments", () => reader.listAppointments({ ...(patient ? { patientId: patient.id } : {}), upcomingOnly: true }));
+  const open = (a: AppointmentRow) => (patient ? a.patientId === patient.id && a.status === "scheduled" && a.date >= ctx.today : notStarted(ctx, a));
+  const rows = listed.filter(open).slice(0, MAX_ROWS);
   if (rows.length === 0) return null;
   const kinds = new Map((said.specialization ? await reader.doctors(rows.map((a) => a.doctorId)) : []).map((d) => [d.id, d.specialization]));
   const fits = (a: AppointmentRow) =>

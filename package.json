@@ -16,6 +16,8 @@
     "llm:e2e": "tsx scripts/llm-e2e.ts",
     "voice:e2e": "tsx scripts/voice-e2e.ts",
     "chat:bench": "tsx scripts/conversation-bench.ts",
+    "patient:bench": "tsx scripts/patient-bench.ts",
+    "patient:blind": "tsx scripts/patient-blind.ts",
     "chat:blind": "tsx scripts/blind-conversations.ts",
     "blind:template": "tsx scripts/blind-set.ts template",
     "blind:check": "tsx scripts/blind-set.ts check",

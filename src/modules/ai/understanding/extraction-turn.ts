@@ -7,6 +7,7 @@ lookups → the existing flow (assistant.flow.ts), which checks everything again
 - A message about the open request (a correction, "rehne do", "haan") is read by follow-up.ts, without the
   model. When it isn't one of those, what was open is dropped (plan 95).
 - Nothing is changed here. A draft is only a proposal, and select.ts decides whether it can be sent.
+Plan 98: patient-turn.ts uses the parts that don't depend on who is asking.
 Never logged: the message, the reply or a name. */
 import type { StaffExtraction } from "../../../services/llm/select";
 import { settle, type FlowContext } from "../assistant.flow";
@@ -16,7 +17,7 @@ import { checkName, cleanText } from "../extraction/extraction.evidence";
 import { readAction, type Action } from "../extraction/extraction.intent";
 import { extract, type ExtractionMeta } from "../extraction/extraction.request";
 import type { RawExtraction } from "../extraction/extraction.schema";
-import type { AppointmentRequest, ExtractionResult, Issue, TimeField } from "../extraction/extraction.validate";
+import type { AppointmentRequest, DateField, ExtractionResult, Issue, TimeField } from "../extraction/extraction.validate";
 import type { ReplyDescriptor, ReplyTemplateKey } from "../reply-descriptor";
 import { resolveHandle } from "../tools/handles";
 import { matchByName, nameWords } from "../tools/names";
@@ -40,10 +41,10 @@ export type TurnInput = {
 };
 
 const changesVisit = (ctx: FlowContext) => ctx.intent === "CANCEL_APPOINTMENT" || ctx.intent === "RESCHEDULE_APPOINTMENT";
-const question = (ctx: FlowContext, template: ReplyTemplateKey, choices: string[] = []): ReplyDescriptor => ({ ...fixedReply(template, ctx.language), ...(choices.length ? { choices } : {}) });
-const ask = (ctx: FlowContext, template: ReplyTemplateKey, lookup: Lookup): ReplyDescriptor => question(ctx, template, lookup.found ? [] : lookup.choices);
+export const question = (ctx: FlowContext, template: ReplyTemplateKey, choices: string[] = []): ReplyDescriptor => ({ ...fixedReply(template, ctx.language), ...(choices.length ? { choices } : {}) });
+export const ask = (ctx: FlowContext, template: ReplyTemplateKey, lookup: Lookup): ReplyDescriptor => question(ctx, template, lookup.found ? [] : lookup.choices);
 
-function startFresh(ctx: FlowContext): void {
+export function startFresh(ctx: FlowContext): void {
   ctx.state.entities = {};
   ctx.state.draft = undefined;
   ctx.intent = null;
@@ -153,6 +154,11 @@ async function correctName(ctx: FlowContext, f: Extract<FollowUp, { kind: "name"
   const [wasPatient, wasDoctor] = [was(patientRow), was(doctorRow)];
   const role = f.role ?? (wasPatient !== wasDoctor ? (wasPatient ? "patient" : "doctor") : wasPatient ? null : asked === "question.which_patient" ? "patient" : asked === "question.which_doctor" ? "doctor" : null);
   const name = role && readName(f.next, role);
+  /* A patient only acts on their own visits, so there is no other person to change to (plan 98). */
+  if (ctx.role === "patient" && role === "patient") {
+    startFresh(ctx);
+    return fixedReply("refused.not_allowed", ctx.language);
+  }
   if (!role || !name || name.kind === "when") return null;
 
   const slot = resolveHandle(ctx.state, e.slot, "slot");
@@ -203,7 +209,7 @@ async function continueOpen(ctx: FlowContext, input: TurnInput): Promise<ReplyDe
   return reply;
 }
 
-const optionsOf = (time: TimeField | undefined): string[] | undefined => (!time ? undefined : time.status === "resolved" ? [time.time] : [...time.options]);
+export const optionsOf = (time: TimeField | undefined): string[] | undefined => (!time ? undefined : time.status === "resolved" ? [time.time] : [...time.options]);
 
 /* Someone wrote "Dr ..." and the model gave no doctor: which visit is meant isn't fully known. */
 const mentionsDoctor = (plain: string) => plain.split(" ").some((w) => nameWords(w).length === 0);
@@ -216,21 +222,30 @@ async function offerPatient(ctx: FlowContext, name: string | null): Promise<Repl
   return question(ctx, "question.which_patient", choices);
 }
 
+/* The kind of doctor the message really names. Null: the model gave one that isn't there. */
+export const kindOfDoctor = (raw: RawExtraction, plain: string): string | null | undefined => {
+  if (raw.specialization === null || cleanText(raw.specialization) === "") return undefined;
+  const checked = checkName(plain, raw.specialization, "specialization");
+  return "problem" in checked ? null : checked.name;
+};
+
+/* The day and time the person wants to come. For a cancel there is none. */
+type Wanted = { intent: "BOOK_APPOINTMENT"; date?: DateField; time?: TimeField } | { intent: "RESCHEDULE_APPOINTMENT"; newDate?: DateField; newTime?: TimeField } | { intent: "CANCEL_APPOINTMENT" };
+export function rememberWhen(ctx: FlowContext, request: Wanted): void {
+  const when = request.intent === "BOOK_APPOINTMENT" ? { date: request.date, time: request.time } : request.intent === "RESCHEDULE_APPOINTMENT" ? { date: request.newDate, time: request.newTime } : {};
+  ctx.state.entities.date = when.date?.date;
+  ctx.state.entities.time = when.time?.status === "resolved" ? when.time.time : undefined;
+  ctx.timeOptions = optionsOf(when.time) ?? [];
+}
+
 async function act(ctx: FlowContext, request: AppointmentRequest, issues: readonly Issue[], raw: RawExtraction, plain: string): Promise<ReplyDescriptor> {
   const e = ctx.state.entities;
   const open = (...fields: Issue["field"][]) => issues.some((i) => i.reason !== "am_or_pm" && fields.includes(i.field));
   ctx.intent = request.intent;
 
-  const when = request.intent === "BOOK_APPOINTMENT" ? { date: request.date, time: request.time } : request.intent === "RESCHEDULE_APPOINTMENT" ? { date: request.newDate, time: request.newTime } : {};
-  e.date = when.date?.date;
-  e.time = when.time?.status === "resolved" ? when.time.time : undefined;
-  ctx.timeOptions = optionsOf(when.time) ?? [];
+  rememberWhen(ctx, request);
 
-  const kind = (() => {
-    if (raw.specialization === null || cleanText(raw.specialization) === "") return undefined;
-    const checked = checkName(plain, raw.specialization, "specialization");
-    return "problem" in checked ? null : checked.name;
-  })();
+  const kind = kindOfDoctor(raw, plain);
   const doctor = request.doctor || kind ? await resolveDoctor(ctx, request.doctor?.name, kind ?? undefined) : null;
 
   const patient = request.patient ? await resolvePatient(ctx, request.patient.name) : null;
@@ -266,7 +281,7 @@ async function act(ctx: FlowContext, request: AppointmentRequest, issues: readon
 }
 
 /* Free times, lists and the day summary: they change nothing, but a name still has to be checked and found. */
-async function answerRequest(ctx: FlowContext, intent: Extract<ExtractionResult, { outcome: "other_task" }>["intent"], raw: RawExtraction, input: TurnInput, plain: string): Promise<ReplyDescriptor> {
+export async function answerRequest(ctx: FlowContext, intent: Extract<ExtractionResult, { outcome: "other_task" }>["intent"], raw: RawExtraction, input: Pick<TurnInput, "message">, plain: string): Promise<ReplyDescriptor> {
   ctx.intent = intent;
   ctx.messageDate = input.message.date;
   ctx.timeOptions = timeOptions(input.message.time);
@@ -283,7 +298,7 @@ async function answerRequest(ctx: FlowContext, intent: Extract<ExtractionResult,
     }
     if (!lookup.found) return ask(ctx, "question.which_doctor", lookup);
   }
-  if (intent === "LIST_APPOINTMENTS") {
+  if (intent === "LIST_APPOINTMENTS" && ctx.role !== "patient") {
     const patient = named(raw.patientName, "patient");
     if (patient === null) {
       const checked = checkName(plain, raw.patientName ?? "", "patient");
@@ -297,18 +312,21 @@ async function answerRequest(ctx: FlowContext, intent: Extract<ExtractionResult,
   return settle(ctx);
 }
 
+/* A follow-up or a short answer. Null: the message has to be read like a new one. */
+export async function continueWithoutModel(ctx: FlowContext, input: TurnInput): Promise<ReplyDescriptor | null> {
+  const open = await continueOpen(ctx, input);
+  if (open || isAction(ctx.intent) || ctx.intent === null || !input.asked) return open;
+  /* Free times or a list: a short answer goes on. */
+  const answer = readAnswer(input.asked.template, input.text, ctx.today);
+  if (!answer) return null;
+  ctx.messageDate = null;
+  return continueWithAnswer(ctx, answer, input.asked.template);
+}
+
 export async function runExtractionTurn(ctx: FlowContext, staff: StaffExtraction, input: TurnInput): Promise<ReplyDescriptor> {
   const plain = cleanText(input.text);
-  const open = await continueOpen(ctx, input);
+  const open = await continueWithoutModel(ctx, input);
   if (open) return open;
-  if (!isAction(ctx.intent) && ctx.intent !== null && input.asked) {
-    /* Free times or a list: a short answer goes on. */
-    const answer = readAnswer(input.asked.template, input.text, ctx.today);
-    if (answer) {
-      ctx.messageDate = null;
-      return continueWithAnswer(ctx, answer, input.asked.template);
-    }
-  }
 
   input.onUnread();
   const { result, raw, meta } = await extract(staff.provider, input.text, ctx.today, { signal: input.signal, maxTokens: staff.maxTokens, temperature: staff.temperature });

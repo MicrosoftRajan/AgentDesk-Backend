@@ -1,6 +1,8 @@
 /* Plan 93: the staff assistant with the local model's path, approval cards and the real appointment writer,
 over HTTP and over made-up records in memory. Used by the tests (scripted replies) and by
-scripts/llm-e2e.ts (the real local model). Nothing here can reach a database. */
+scripts/llm-e2e.ts (the real local model). Nothing here can reach a database.
+Plan 98: with `patients`, the patient assistant instead. Kavya (two visits) and Rohan (one) are signed in, each
+with a reader that only returns their own records, and Confirm goes through the real appointment service. */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -15,7 +17,9 @@ import { draftTokenKey } from "../../src/modules/ai/assistant.draft-token";
 import { createAssistantRouter } from "../../src/modules/ai/assistant.routes";
 import { createAssistantService } from "../../src/modules/ai/assistant.service";
 import type { RawExtraction } from "../../src/modules/ai/extraction/extraction.schema";
-import type { StaffExtraction } from "../../src/services/llm/select";
+import { createAppointmentsService } from "../../src/modules/appointments/appointments.service";
+import { AppError } from "../../src/common/http";
+import type { PatientExtraction, StaffExtraction } from "../../src/services/llm/select";
 import type { LlmProvider } from "../../src/services/llm/provider";
 import { signAccessToken } from "../../src/utils/jwt";
 import { FakeAppointmentsRepository } from "./fake-appointments-repository";
@@ -36,6 +40,7 @@ export const USERS = {
   admin2: { id: "f0000000-0000-4000-8000-0000000000f2", role: "admin" },
   doctor: { id: "d0000000-0000-4000-8000-0000000000d1", role: "doctor" },
   patient: { id: "a0000000-0000-4000-8000-00000000000a", role: "patient" },
+  patient2: { id: "b0000000-0000-4000-8000-00000000000b", role: "patient" },
 } as const satisfies Record<string, { id: string; role: UserRole }>;
 export type Who = keyof typeof USERS;
 
@@ -66,6 +71,10 @@ export const CLINIC: { patients: Person[]; doctors: Doctor[]; visits: Visit[] } 
     { id: uuid(45), patient: uuid(6), doctor: uuid(22), date: "2026-11-30", time: "16:00" },
   ],
 };
+
+/* Who the signed-in patients are. */
+export const PATIENT_RECORD = { patient: uuid(6), patient2: uuid(1) } as const; // Kavya Menon, Rohan Malhotra
+export type PatientWho = keyof typeof PATIENT_RECORD;
 
 const later = (time: string) => {
   const [h, m] = time.split(":").map(Number) as [number, number];
@@ -103,17 +112,34 @@ class Reader extends FakeClinicReader {
   }
 }
 
-export type HarnessOptions = { steps?: Step[]; model?: LlmProvider; breaker?: StaffExtraction["breaker"]; draftsCanBeSent?: boolean; clinic?: typeof CLINIC; provider?: "cohere"; cohereSteps?: Step[]; cohereModel?: LlmProvider; patientSurface?: boolean };
+/* What the real reader returns for a patient: nobody else's records, and no search. Any attempt is counted. */
+class OwnReader extends Reader {
+  constructor(repo: FakeAppointmentsRepository, clinic: typeof CLINIC, private readonly me: string) {
+    super(repo, clinic);
+    this.own = clinic.patients.find((p) => p.id === me)?.name ?? null;
+  }
+  override refresh() {
+    super.refresh();
+    this.appointmentRows = this.appointmentRows.filter((a) => a.patientId === this.me);
+  }
+  override async searchPatients(): Promise<never> {
+    this.calls.push("searchPatients");
+    throw new AppError(403, "AUTH_INSUFFICIENT_ROLE", "no");
+  }
+}
+
+export type HarnessOptions = { patients?: { confirm: boolean }; steps?: Step[]; model?: LlmProvider; breaker?: StaffExtraction["breaker"]; draftsCanBeSent?: boolean; clinic?: typeof CLINIC; provider?: "cohere"; cohereSteps?: Step[]; cohereModel?: LlmProvider; patientSurface?: boolean };
 
 export async function startLocalAssistant(options: HarnessOptions = {}) {
   const clinic = options.clinic ?? CLINIC;
   const conversations = createMemoryConversationsRepository();
   const appointments = new FakeAppointmentsRepository();
+  const loginOf = (id: string) => (options.patients ? ((Object.keys(PATIENT_RECORD) as PatientWho[]).find((w) => PATIENT_RECORD[w] === id) ?? null) : null);
   for (const d of clinic.doctors) {
     appointments.doctors.set(d.id, { id: d.id, profileId: null as never, fullName: d.name, specialization: d.kind, isActive: d.active !== false });
     for (let day = 1; day <= 6; day++) appointments.schedules.push({ doctorId: d.id, dayOfWeek: day, startTime: "09:00:00", endTime: "19:00:00", slotDurationMinutes: 30 });
   }
-  for (const p of clinic.patients) appointments.patients.set(p.id, { id: p.id, profileId: null, fullName: p.name, phone: "+910000000000" });
+  for (const p of clinic.patients) appointments.patients.set(p.id, { id: p.id, profileId: loginOf(p.id) ? USERS[loginOf(p.id)!].id : null, fullName: p.name, phone: "+910000000000" });
   for (const v of clinic.visits) {
     appointments.appointments.push({ appointmentId: v.id, patientId: v.patient, doctorId: v.doctor, date: v.date, startTime: v.time, endTime: later(v.time), status: "scheduled", rescheduledFrom: null, reason: null, bookedBy: USERS.reception.id });
   }
@@ -126,7 +152,10 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
   const actions = createMemoryActionsRepository({ appointments, conversations, profiles });
   const reader = new Reader(appointments, clinic);
   /* A whole day, 09:00 to 18:30: more than the assistant shows at once. */
-  reader.defaultFree = Array.from({ length: 20 }, (_, i) => `${String(9 + Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+  const wholeDay = Array.from({ length: 20 }, (_, i) => `${String(9 + Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+  reader.defaultFree = wholeDay;
+  const own = Object.fromEntries((Object.keys(PATIENT_RECORD) as PatientWho[]).map((w) => [USERS[w].id, Object.assign(new OwnReader(appointments, clinic, PATIENT_RECORD[w]), { defaultFree: wholeDay })])) as Record<string, OwnReader>;
+  const readerFor = (caller: { userId: string; role: UserRole }) => (caller.role === "patient" ? own[caller.userId]! : reader);
 
   const model = new FakeLlmProvider(options.steps ?? []);
   const cohere = new FakeLlmProvider(options.cohereSteps ?? []);
@@ -134,14 +163,19 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
   const clock = () => NOW;
   /* Read on every request, so a test can switch the server back to Cohere. */
   const local: StaffExtraction = { provider: options.model ?? model, breaker: options.breaker ?? { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeSent: options.draftsCanBeSent ?? false };
-  const staff: { current: StaffExtraction | undefined } = { current: options.provider === "cohere" ? undefined : local };
+  const staff: { current: StaffExtraction | undefined } = { current: options.provider === "cohere" || options.patients ? undefined : local };
+  const forPatients: PatientExtraction = { ...local, draftsCanBeConfirmed: options.patients?.confirm ?? false };
+  const patients: { current: PatientExtraction | undefined } = { current: options.provider === "cohere" || !options.patients ? undefined : forPatients };
   const build = () =>
     createAssistantService({
-      conversations: conversations.repo, provider: options.cohereModel ?? cohere, breaker: { state: "closed" }, staffExtraction: staff.current, schemaReady: () => true, patientSurface: () => options.patientSurface === true,
-      readerFor: () => reader, draftKey: KEY, clock, timeZone: TZ, limit: { max: 100_000, windowMs: 1 }, log: (line) => logs.push(line),
+      conversations: conversations.repo, provider: options.cohereModel ?? cohere, breaker: { state: "closed" }, staffExtraction: staff.current, patientExtraction: patients.current, schemaReady: () => true, patientSurface: () => options.patientSurface === true || options.patients !== undefined,
+      readerFor, draftKey: KEY, clock, timeZone: TZ, limit: { max: 100_000, windowMs: 1 }, log: (line) => logs.push(line),
     });
   let service = build();
-  const cards = createActionsService({ actions: actions.repo, conversations: conversations.repo, appointmentsRepo: appointments, readerFor: () => reader, draftKey: KEY, clock, timeZone: TZ, schemaReady: () => true, limit: { max: 1000, windowMs: 1 } });
+  const cards = createActionsService({ actions: actions.repo, conversations: conversations.repo, appointmentsRepo: appointments, readerFor, draftKey: KEY, clock, timeZone: TZ, schemaReady: () => true, limit: { max: 1000, windowMs: 1 } });
+
+  /* What the app's Confirm button calls. */
+  const visits = createAppointmentsService({ repo: appointments, clock, timeZone: TZ });
 
   const app = express();
   app.use(express.json());
@@ -164,7 +198,7 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
 
   /* One conversation: say something or tap a choice, and get the reply. */
   async function talk(who: Who = "reception") {
-    const c = await call(who, "POST", "/conversations", { surface: "staff" });
+    const c = await call(who, "POST", "/conversations", { surface: USERS[who].role === "patient" ? "patient" : "staff" });
     if (c.status !== 201) throw new Error(`conversation: ${c.status}`);
     const id = c.json.data.id as string;
     let version = c.json.data.version as number;
@@ -188,13 +222,15 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
 
   const snapshot = () => JSON.stringify(appointments.appointments);
   return {
-    model, cohere, reader, appointments, actions, conversations, logs, call, talk, snapshot, untouched: snapshot(),
+    model, cohere, reader, own, visits, appointments, actions, conversations, logs, call, talk, snapshot, untouched: snapshot(),
     switchToCohere: () => {
       staff.current = undefined;
+      patients.current = undefined;
       service = build();
     },
     switchToLocal: () => {
-      staff.current = local;
+      if (options.patients) patients.current = forPatients;
+      else staff.current = local;
       service = build();
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

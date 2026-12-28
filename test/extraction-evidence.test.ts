@@ -118,11 +118,11 @@ describe("boundaries (plan 84)", () => {
   });
 
   /* Plan 93: connected, but only here. */
-  it("only the staff turn and the service's type import use it", () => {
+  it("only the two turns and the service's type import use it", () => {
     const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !f.startsWith("modules/ai/extraction/"));
     assert.ok(files.length > 50);
     const users = files.filter((f) => readFileSync(join(root, f), "utf8").includes("/extraction."));
-    assert.deepEqual(users.sort(), ["modules/ai/assistant.service.ts", "modules/ai/understanding/answer.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/follow-up.ts"]);
+    assert.deepEqual(users.sort(), ["modules/ai/assistant.service.ts", "modules/ai/understanding/answer.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/follow-up.ts", "modules/ai/understanding/patient-turn.ts"]);
     assert.match(readFileSync(join(root, "modules/ai/assistant.service.ts"), "utf8"), /import type \{ ExtractionMeta \} from "\.\/extraction\/extraction\.request"/);
   });
 });

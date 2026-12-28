@@ -12,7 +12,7 @@ import { EXTRACTION_PROMPT, EXTRACTION_PROMPT_VERSION } from "./extraction.promp
 import { EXTRACTION, type RawExtraction } from "./extraction.schema";
 import { validateExtraction, type ExtractionResult } from "./extraction.validate";
 
-/* prompt: another version of the prompt, for comparing them (plan 90). Missing: the current one. */
+/* prompt: another prompt, for comparing versions (plan 90) or for patients (plan 98). Missing: the front desk's. */
 export type ExtractionOptions = { signal: AbortSignal; maxTokens: number; temperature: number; prompt?: string };
 /* Safe to count and store: never a word of the message or the reply. */
 export type ExtractionMeta = { provider: string; model: string; promptVersion: string; latencyMs: number; inputTokens: number | null; outputTokens: number | null };
@@ -28,22 +28,27 @@ export async function requestExtraction(provider: LlmProvider, transcript: strin
   return { ...result, turn };
 }
 
-/* One call, then the strict schema, then the contract. "valid" still isn't permission to act. raw is what
-the model said, unchecked: plan 91 uses it only to look up names for read-only questions, after checkName. */
-export async function extract(provider: LlmProvider, transcript: string, today: string, options: ExtractionOptions): Promise<{ result: ExtractionResult; raw: RawExtraction; meta: ExtractionMeta }> {
+/* One call, then the strict schema. The quotes themselves aren't checked against the message yet. */
+export async function askForQuotes(provider: LlmProvider, transcript: string, options: ExtractionOptions, promptVersion: string): Promise<{ raw: RawExtraction; meta: ExtractionMeta }> {
   const reply = await requestExtraction(provider, transcript, options);
   const parsed = EXTRACTION.zod.safeParse(reply.turn.value);
   if (!parsed.success) throw new LlmError("bad_output");
   return {
-    result: validateExtraction(parsed.data, transcript, today),
     raw: parsed.data,
     meta: {
       provider: reply.provider,
       model: reply.model,
-      promptVersion: EXTRACTION_PROMPT_VERSION,
+      promptVersion,
       latencyMs: reply.latencyMs,
       inputTokens: reply.usage?.inputTokens ?? null,
       outputTokens: reply.usage?.outputTokens ?? null,
     },
   };
+}
+
+/* The front desk: one call, then the contract. "valid" still isn't permission to act. raw is what the model
+said, unchecked: plan 91 uses it only to look up names for read-only questions, after checkName. */
+export async function extract(provider: LlmProvider, transcript: string, today: string, options: ExtractionOptions): Promise<{ result: ExtractionResult; raw: RawExtraction; meta: ExtractionMeta }> {
+  const { raw, meta } = await askForQuotes(provider, transcript, options, EXTRACTION_PROMPT_VERSION);
+  return { result: validateExtraction(raw, transcript, today), raw, meta };
 }

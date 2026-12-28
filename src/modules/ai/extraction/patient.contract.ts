@@ -1,5 +1,5 @@
 /* Plan 98: turns a model's extraction of a patient's message into a request for the caller's own visit, or
-into a question or a refusal. Pure, and connected to nothing yet.
+into a question or a refusal. Pure. Used by understanding/patient-turn.ts.
 
 The model answers with the same nine quotes as for the front desk. For a patient, patientName only means
 "another person was named". The result has no patient at all: who is asking comes from the login.
@@ -9,7 +9,7 @@ import { cleanText, type Evidence, type NameField } from "./extraction.evidence"
 import { asksForMany, asksForOther, readAction } from "./extraction.intent";
 import { extractionSchema, type RawExtraction } from "./extraction.schema";
 import { validateExtraction, type AppointmentRequest, type DateField, type Issue, type TimeField } from "./extraction.validate";
-import { asksForVisitTheirWay, asksMedicalQuestion, BOOKING_PREFIX, isEmergency, isGreeting, isOnlyMedical, says, whoseVisit } from "./patient.rules";
+import { asksForVisitTheirWay, asksMedicalQuestion, BOOKING_PREFIX, isEmergency, isGreeting, isOnlyMedical, says, whoseVisit, type Known } from "./patient.rules";
 
 /* Strict: a reply with any other key, such as a patient ID, is rejected. */
 export const patientExtractionSchema = extractionSchema;
@@ -46,7 +46,8 @@ function ownRequest(request: AppointmentRequest, shift: number): PatientRequest 
 
 const hasTwoReadings = (request: PatientRequest) => Object.values(request).some((v) => typeof v === "object" && "status" in v && v.status === "unresolved");
 
-export function validatePatientExtraction(raw: RawExtraction, text: string, today: string): PatientResult {
+/* known: the caller's own name and the clinic's doctors, when the words alone leave a doubt. */
+export function validatePatientExtraction(raw: RawExtraction, text: string, today: string, known: Known = {}): PatientResult {
   const plain = cleanText(text);
 
   /* What the message says comes first, whatever the model made of it. */
@@ -69,7 +70,7 @@ export function validatePatientExtraction(raw: RawExtraction, text: string, toda
   if (raw.intent === "OUT_OF_SCOPE") return refused("unsupported");
   if (raw.intent !== "LIST_APPOINTMENTS" && asksForMany(plain)) return refused("many");
 
-  const whose = whoseVisit(text, plain, { patient: raw.patientName, doctor: raw.doctorName });
+  const whose = whoseVisit(text, plain, { patient: raw.patientName, doctor: raw.doctorName }, known);
   if (whose === "other") return refused("other_person");
   if (raw.intent === "UNCLEAR") return ask("intent", "missing");
   if (whose === "ask") return ask("patient", "unconfirmed");

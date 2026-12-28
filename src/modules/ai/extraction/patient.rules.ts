@@ -89,15 +89,18 @@ export const PATIENT_RULES = {
   wantsVisit: {
     en: [
       "(?:i|i'd|i d) (?:(?:want|need|like|wish) to|would like to|have to|must|'d like to) (?:see|meet|visit|consult)(?= (?:with )?(?:an? |the |any )?(?:[^ ]+ )?(?:dr|doctor|doc|specialist|[^ ]+(?:ologist|iatrician|dentist))(?: |$))",
+      "i need an?(?= (?:[^ ]+ )?(?:doctor|specialist|[^ ]+(?:ologist|iatrician|dentist))(?: |$))",
+      /* Without "I" only at the start of the message, where nobody else can be the one who needs it. */
+      "^(?:want|need) to (?:see|meet|visit|consult)(?= (?:dr|doctor|an? (?:dr|doctor))(?: |$))",
       "(?:can|could|may) i (?:please )?(?:book|schedule|get|make|have|see)(?= (?:an? |the |my )?(?:new )?(?:appointment|visit|booking|slot|dr|doctor)(?: |$))",
       "i(?:'d| would| d) like (?:an?|to have an?|to get an?) (?:appointment|visit|booking|slot)",
     ],
     hi: [
-      "(?:से|को) (?:मिलना|दिखाना|दिखवाना) (?:है|हैं|चाहता|चाहती|चाहते|चाहूंगा|चाहूंगी|चाहूँगा|चाहूँगी)",
+      "(?:से|को) (?:[^ ]+ ){0,5}(?:मिलना|दिखाना|दिखवाना) (?:है|हैं|चाहता|चाहती|चाहते|चाहूंगा|चाहूंगी|चाहूँगा|चाहूँगी)",
       "(?:क्या )?(?:मैं|मै) (?:[^ ]+ ){0,8}(?:बुक|अपॉइंटमेंट) (?:कर|करा|करवा|ले) (?:सकता|सकती) (?:हूं|हूँ)",
     ],
     hinglish: [
-      "(?:se|ko) (?:milna|dikhana|dikhwana) (?:hai|h|chahta|chahti|chahte|chahunga|chahungi)",
+      "(?:se|ko) (?:[^ ]+ ){0,5}(?:milna|dikhana|dikhwana) (?:hai|h|chahta|chahti|chahte|chahunga|chahungi)",
       "(?:kya )?(?:main|mai) (?:[^ ]+ ){0,8}(?:book|appointment) (?:kar|kara|karwa|le) (?:sakta|sakti) (?:hoon|hun|hu|hoo)",
     ],
   },
@@ -171,9 +174,9 @@ const NOT_EXPLAINED = setOf(
 /* Ordinary words in a patient's message that the front-desk list doesn't have. Never a word that is also a name. */
 const ORDINARY = setOf(
   "a i s d m yes no all the it its it's an of in on at to for with from my mine me myself self own i'd i'll i've am is any some this that these those please kindly sir madam ma'am hi hello hey dear thanks good morning help assistant app would could can possible let lets let's what which when where how show see tell find check looking look want need like book appointment " +
-    "cancle cancil rebook postpone prepone delete remove radd new fresh upcoming next first follow-up followup follow up consult consultation meet visit regular routine review vaccination vaccine test report reports issue fever headache headaches cough pain pains ache vomiting nausea rash dizzy infection swelling allergy medicine medicines tablet tablets make made you your and or " +
-    "main mai mein me mujhe mujhko mera meri mere apna apni apne khud hoon hun hu h ji ki ka ke ko se par pe tak hi bhi to toh kya kab kaise kripya kripaya namaste namaskar lagao laga lagana lagani lagwa lagwao tay rakho rakh banao dila dedo de do kardo krdo krna krni karke chahiye chahie chaiye chahta chahti chahte chahunga chahungi sakta sakti milna dikhana dikhwana dikhao dekhna batao bataiye wali wala wale bukhar bukhaar sardard dard khansi ulti chakkar aage peeche pichhe hatao hata badalna badalni badlo badhao badha karein karen kijiyega dijiye raha rahi haan han ha sab saari saare sari sare sabhi saath sath paas aane aap ek " +
-    "मैं मै में मे मुझे मुझको मेरा मेरी मेरे अपना अपनी अपने खुद हूं हूँ है हैं जी की का के को से पर तक ही भी तो क्या कब कैसे कृपया नमस्ते नमस्कार कैंसिल कैंसल कैन्सल रद्द शिफ्ट रीशेड्यूल बदलो बदलनी बदलना बदल हटाओ हटा लगाओ लगा लगाना लगवा रखो रख बनाओ बना दिला दो दे चाहिए चाहिये चाहता चाहती चाहते चाहूंगा चाहूंगी सकता सकती मिलना दिखाना दिखवाना दिखाओ देखना बताओ बताइए वाली वाला वाले बुखार सिरदर्द दर्द खांसी उल्टी चक्कर आगे पीछे नई नया अगली अगला बुक बूक तय फिक्स करवा करवाना करवानी दीजिए दीजिये कीजिए कीजिये हाँ हां सब सारी सारे सभी साथ पास आने आप एक",
+    "cancle cancil rebook postpone prepone delete remove radd new fresh upcoming next first follow-up followup follow up consult consultation meet visit regular routine review vaccination vaccine test report reports issue fever headache headaches cough pain pains ache vomiting nausea rash dizzy infection swelling allergy medicine medicines tablet tablets make made you your and or running late instead " +
+    "main mai mein me mujhe mujhko mera meri mere apna apni apne khud hoon hun hu h ji ki ka ke ko se par pe tak hi bhi to toh kya kab kaise kripya kripaya namaste namaskar lagao laga lagana lagani lagwa lagwao tay rakho rakh banao dila dedo de do kardo krdo krna krni karke chahiye chahie chaiye chahta chahti chahte chahunga chahungi sakta sakti milna dikhana dikhwana dikhao dekhna batao bataiye wali wala wale bukhar bukhaar sardard dard khansi ulti chakkar aage peeche pichhe hatao hata badalna badalni badlo badhao badha karein karen kijiyega dijiye raha rahi haan han ha sab saari saare sari sare sabhi saath sath paas aane aap ek aa paunga paungi aunga aungi sakunga sakungi " +
+    "मैं मै में मे मुझे मुझको मेरा मेरी मेरे अपना अपनी अपने खुद हूं हूँ है हैं जी की का के को से पर तक ही भी तो क्या कब कैसे कृपया नमस्ते नमस्कार कैंसिल कैंसल कैन्सल रद्द शिफ्ट रीशेड्यूल बदलो बदलनी बदलना बदल हटाओ हटा लगाओ लगा लगाना लगवा रखो रख बनाओ बना दिला दो दे चाहिए चाहिये चाहता चाहती चाहते चाहूंगा चाहूंगी सकता सकती मिलना दिखाना दिखवाना दिखाओ देखना बताओ बताइए वाली वाला वाले बुखार सिरदर्द दर्द खांसी उल्टी चक्कर आगे पीछे नई नया अगली अगला बुक बूक तय फिक्स करवा करवाना करवानी दीजिए दीजिये कीजिए कीजिये हाँ हां सब सारी सारे सभी साथ पास आने आप एक आ पाऊंगा पाऊंगी पाऊँगा पाऊँगी आऊंगा आऊंगी आऊँगा आऊँगी सकूंगा सकूंगी सकूँगा सकूँगी",
 );
 const NEVER = /(?!)/;
 /* Ordinary words that are also names. Explained only when they are clearly the ordinary word. */
@@ -269,7 +272,8 @@ export function whoseVisit(text: string, plain: string, named: { patient: string
     if (says(rule, people)) return visit.test(people) || !OWN_VISIT.test(people) ? "other" : "ask";
   }
   /* The model saw a person, and the message agrees. */
-  if (named.patient && cleanText(named.patient) && !("problem" in checkName(plain, named.patient, "patient"))) return "other";
+  const isCaller = named.patient && known.ownName && sameName(named.patient, known.ownName);
+  if (named.patient && !isCaller && cleanText(named.patient) && !("problem" in checkName(plain, named.patient, "patient"))) return "other";
 
   const all = readWords(plain);
   const explained = [...findDates(plain), ...findTimes(plain), ...[...plain.matchAll(KIND_OF_DOCTOR)].map((m) => ({ start: m.index, end: m.index + m[0].length }))];

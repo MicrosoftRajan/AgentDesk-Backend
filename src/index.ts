@@ -34,7 +34,8 @@ import { draftTokenKey } from "./modules/ai/assistant.draft-token";
 import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
 import { createCohereProvider } from "./services/llm/cohere.adapter";
 import { CircuitBreaker, withResilience } from "./services/llm/resilience";
-import { createStaffExtraction, describeProviders } from "./services/llm/select";
+import { createPatientExtraction, createStaffExtraction, describeProviders } from "./services/llm/select";
+import { parsePatientProviderEnv, type PatientProviderEnv } from "./config/patient-provider-env";
 import { parseStaffProviderEnv, type StaffProviderEnv } from "./config/staff-provider-env";
 import { createAsrService } from "./modules/asr/asr.service";
 import { createWhisperServerProvider } from "./services/asr/whisper-server.adapter";
@@ -42,6 +43,7 @@ import { createWhisperServerProvider } from "./services/asr/whisper-server.adapt
 let env: Env;
 let authEnv: AuthEnv;
 let staffProvider: StaffProviderEnv;
+let patientProvider: PatientProviderEnv;
 
 try {
   const issues: string[] = [];
@@ -58,10 +60,13 @@ try {
   const parsedAuthEnv = attempt(() => parseAuthEnv(process.env));
   // Plans 91 and 93: Cohere unless AI_STAFF_PROVIDER=local, which is refused outside local development.
   const parsedStaffProvider = attempt(() => parseStaffProviderEnv(process.env));
-  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedStaffProvider) throw new EnvValidationError(issues);
+  // Plan 98: the same for patients, with its own setting.
+  const parsedPatientProvider = attempt(() => parsePatientProviderEnv(process.env));
+  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedStaffProvider || !parsedPatientProvider) throw new EnvValidationError(issues);
   env = parsedEnv;
   authEnv = parsedAuthEnv;
   staffProvider = parsedStaffProvider;
+  patientProvider = parsedPatientProvider;
 } catch (error) {
   if (!(error instanceof EnvValidationError)) throw error;
   console.error(error.message);
@@ -107,9 +112,10 @@ const aiBreaker = new CircuitBreaker();
 const aiProvider = env.COHERE_API_KEY
   ? withResilience(createCohereProvider({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL }), { breaker: aiBreaker })
   : undefined;
-// Plan 91: undefined unless AI_STAFF_PROVIDER=local. There is no fallback between the two.
+// Plans 91 and 98: undefined unless AI_STAFF_PROVIDER or AI_PATIENT_PROVIDER is local. There is no fallback to Cohere.
 const staffExtraction = createStaffExtraction(staffProvider);
-console.info(describeProviders(staffProvider, aiProvider !== undefined));
+const patientExtraction = createPatientExtraction(patientProvider);
+console.info(describeProviders(staffProvider, aiProvider !== undefined, patientProvider));
 const aiConversations = createDrizzleConversationsRepository(database.db);
 const aiActions = createDrizzleActionsRepository(database.db);
 const liveHub = createLiveHub();
@@ -200,6 +206,7 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     provider: aiProvider,
     breaker: aiBreaker,
     staffExtraction,
+    patientExtraction,
     schemaReady: () => aiSchemaReady,
     // Plan 70g (Q3): the patient surface stays closed unless AI_PATIENT_ASSISTANT=1.
     patientSurface: () => env.AI_PATIENT_ASSISTANT,

@@ -480,6 +480,7 @@ Fill in `.env`. **Never commit it.** Every variable is described in [`.env.examp
 | `COHERE_API_KEY`, `COHERE_MODEL` | AI provider (default `command-a-03-2025`). If missing, AI routes return `503`. |
 | `AI_PROVIDER` | `cohere` only |
 | `AI_PATIENT_ASSISTANT` | `1` opens the patient assistant. Default `0` (`403 AI_SURFACE_NOT_AVAILABLE`). |
+| `AI_PATIENT_PROVIDER` | Which model reads patients' messages: `cohere` (default) or `local`. `local` is for development with made-up data; it is refused in production, with `ASR_URL`, with a database that isn't on this computer, and together with `AI_STAFF_PROVIDER=local`. |
 | `HF_TOKEN`, `HF_MODEL`, `HF_BASE_URL`, `HF_CAPABILITIES` | Eval and `hf:verify` only. The server doesn't use them. Prefer exporting them in your shell. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Medical-record file storage (optional; set both or neither) |
 | `CORS_ALLOWED_ORIGINS` | **Required.** Browser origins for CORS and the live WebSocket, comma-separated, no path, never `*` |
