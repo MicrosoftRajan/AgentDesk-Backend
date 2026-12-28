@@ -15,12 +15,17 @@ Plan 70g: the patient surface (behind AI_PATIENT_ASSISTANT=1). The patient's own
 the appointment API; afterwards the app calls committed(), which reads the saved appointment as the
 patient, matches it to the draft, and only then replies answer.committed.
 
+Plans 91 and 93: with AI_STAFF_PROVIDER=local, staff text is read by understanding/extraction-turn.ts instead
+of step 2's Cohere rounds, and nothing falls back to Cohere. Unless the lock in services/llm/select.ts is
+lifted, such a draft is only shown: no token, not saved as a draft, so it can't become an approval card.
+
 Never logged: the message, prompts, model replies, tool arguments or results, names, tokens. The one
 log line per turn carries counts, codes and ids only. No lock is held during the model call. */
 import { errorCode } from "../../common/error-code";
 import { AppError } from "../../common/http";
 import type { UserRole } from "../../models/enums";
 import type { CircuitBreaker } from "../../services/llm/resilience";
+import type { StaffExtraction } from "../../services/llm/select";
 import { isLlmError, type LlmMessage, type LlmProvider } from "../../services/llm/provider";
 import { requestEnvelope } from "../../services/llm/turn";
 import { ENVELOPE, type Envelope } from "./assistant.envelope";
@@ -30,6 +35,7 @@ import { applyChoice, applyProposal, settle, type FlowContext } from "./assistan
 import { namesBoth, readMove, type Move } from "./assistant.move";
 import { normalizeMessage, timeOptions, type Language } from "./assistant.normalize";
 import { plannerSystemPrompt } from "./assistant.prompts";
+import type { ExtractionMeta } from "./extraction/extraction.request";
 import { fixedReply, renderReply, type RenderedReply } from "./assistant.replies";
 import type { ConversationStateValue, Surface } from "./conversation.state";
 import type { ConversationRecord, ConversationsRepository, RequestMetricsValue } from "./conversations.repository";
@@ -38,6 +44,7 @@ import type { ClinicReader } from "./tools/clinic";
 import { assignHandle, resolveHandle } from "./tools/handles";
 import { isReadTool, resolveDate, runReadTool, ToolNotFound } from "./tools/registry";
 import type { ToolName } from "./tools/specs";
+import { continueAfterChoice, runExtractionTurn } from "./understanding/extraction-turn";
 
 export type Caller = { userId: string; role: UserRole };
 
@@ -54,6 +61,8 @@ export type AssistantDeps = {
   provider: LlmProvider | undefined;
   /* The provider's circuit breaker; while it is open the assistant reports itself unavailable. */
   breaker?: Pick<CircuitBreaker, "state">;
+  /* Plan 91: set only with AI_STAFF_PROVIDER=local. Then staff messages go to it and never to provider. */
+  staffExtraction?: StaffExtraction;
   /* Migration 011 is present (read once at startup, plan 70d Q1: a soft gate). */
   schemaReady: () => boolean;
   /* Plan 70g (Q3): AI_PATIENT_ASSISTANT=1. Closed when absent. */
@@ -86,10 +95,16 @@ export function createAssistantService(deps: AssistantDeps) {
   const recent = new Map<string, number[]>();
   const log = deps.log ?? ((line: string) => console.info(line));
 
-  const available = () => deps.schemaReady() && deps.provider !== undefined && deps.breaker?.state !== "open";
+  /* Each surface depends only on its own model. */
+  const localFor = (surface: Surface) => (surface === "staff" ? deps.staffExtraction : undefined);
+  const available = (surface: Surface) => {
+    const local = localFor(surface);
+    if (local) return deps.schemaReady() && local.breaker.state !== "open";
+    return deps.schemaReady() && deps.provider !== undefined && deps.breaker?.state !== "open";
+  };
 
-  function assertAvailable() {
-    if (!available()) throw new AppError(503, "AI_UNAVAILABLE", "The assistant isn't available right now");
+  function assertAvailable(surface: Surface) {
+    if (!available(surface)) throw new AppError(503, "AI_UNAVAILABLE", "The assistant isn't available right now");
   }
 
   const patientOpen = () => deps.patientSurface?.() === true;
@@ -247,18 +262,18 @@ export function createAssistantService(deps: AssistantDeps) {
     status() {
       // cards (plan 70e Q2): approval cards work whenever 011 is present, even while the model is off.
       // patient (plan 70g): the patient surface is switched on and the model is available.
-      return { available: available(), cards: deps.schemaReady(), patient: patientOpen() && available(), languages: LANGUAGES };
+      return { available: available("staff"), cards: deps.schemaReady(), patient: patientOpen() && available("patient"), languages: LANGUAGES };
     },
 
     async createConversation(caller: Caller, body: { surface: Surface; language?: Language }) {
       assertSurface(caller, body.surface);
-      assertAvailable();
+      assertAvailable(body.surface);
       const conversation = await deps.conversations.create({ profileId: caller.userId, role: caller.role, surface: body.surface, language: body.language ?? "en" }, deps.clock());
       return { id: conversation.id, version: conversation.version, step: conversation.step, expiresAt: conversation.expiresAt.toISOString() };
     },
 
     async getConversation(caller: Caller, id: string): Promise<ConversationView> {
-      assertAvailable();
+      assertAvailable(surfaceOf(caller.role));
       const conversation = await deps.conversations.get(id, caller.userId, deps.clock());
       if (!conversation) throw notFound();
       assertSurface(caller, conversation.surface);
@@ -272,14 +287,14 @@ export function createAssistantService(deps: AssistantDeps) {
     },
 
     async endConversation(caller: Caller, id: string) {
-      assertAvailable();
+      assertAvailable(surfaceOf(caller.role));
       if (!(await deps.conversations.end(id, caller.userId))) throw notFound();
     },
 
     async sendMessage(caller: Caller, id: string, body: MessageBody): Promise<MessageResult> {
       // The caller's own surface first (no slot taken for a closed one), then the conversation's.
       assertSurface(caller, surfaceOf(caller.role));
-      assertAvailable();
+      assertAvailable(surfaceOf(caller.role));
       takeSlot(caller.userId);
       const started = deps.clock();
       const conversation = await deps.conversations.get(id, caller.userId, started);
@@ -310,7 +325,7 @@ export function createAssistantService(deps: AssistantDeps) {
           retries: metrics.retries,
         };
         await deps.conversations.finishRequest(request.requestId, value, deps.clock()).catch(() => undefined);
-        log(JSON.stringify({ ai_turn: { requestId: request.requestId, conversationId: conversation.id, role: caller.role, ...value } }));
+        log(JSON.stringify({ ai_turn: { requestId: request.requestId, conversationId: conversation.id, role: caller.role, ...value, ...(metrics.promptVersion ? { promptVersion: metrics.promptVersion } : {}) } }));
       };
 
       if (conversation.version !== body.version) {
@@ -339,10 +354,13 @@ export function createAssistantService(deps: AssistantDeps) {
           handles: (descriptor.choices ?? (descriptor.draft ? Object.values(descriptor.draft).filter((v) => /^[PDAS]\d/.test(v)) : [])).slice(0, 10),
         },
       ].slice(-MAX_TURNS_REMEMBERED);
+      /* Plan 93, the safety lock: this draft is shown and forgotten. */
+      const showOnly = descriptor.kind === "draft" && localFor(conversation.surface)?.draftsCanBeSent === false;
       const state: ConversationStateValue = {
         ...ctx.state,
         turns,
-        draft: descriptor.draft,
+        draft: showOnly ? undefined : descriptor.draft,
+        ...(showOnly ? { entities: {} } : {}),
       };
       const saved = await deps.conversations.update(
         conversation.id,
@@ -350,8 +368,8 @@ export function createAssistantService(deps: AssistantDeps) {
         conversation.version,
         {
           language: ctx.language,
-          step: stepFor(descriptor.kind, descriptor.choices?.length ?? 0),
-          intent: ctx.intent,
+          step: showOnly ? "idle" : stepFor(descriptor.kind, descriptor.choices?.length ?? 0),
+          intent: showOnly ? null : ctx.intent,
           state,
           lastClientMessageId: body.clientMessageId,
           lastReply: descriptor,
@@ -428,6 +446,7 @@ export function createAssistantService(deps: AssistantDeps) {
   async function runTurn(caller: Caller, conversation: ConversationRecord, body: MessageBody, metrics: Metrics): Promise<{ descriptor: ReplyDescriptor; ctx: FlowContext }> {
     const reader = deps.readerFor(caller);
     const today = reader.now().date;
+    const local = localFor(conversation.surface);
     const state: ConversationStateValue = structuredClone(conversation.state);
     const ctx: FlowContext = {
       role: caller.role,
@@ -460,7 +479,7 @@ export function createAssistantService(deps: AssistantDeps) {
           throw new AppError(400, "CHOICE_NOT_OFFERED", "That choice is no longer available");
         }
         applyChoice(ctx, handle);
-        return { descriptor: await settle(ctx), ctx };
+        return { descriptor: local ? await continueAfterChoice(ctx, handle) : await settle(ctx), ctx };
       }
 
       const text = body.text ?? "";
@@ -473,6 +492,18 @@ export function createAssistantService(deps: AssistantDeps) {
 
       let descriptor: ReplyDescriptor | null;
       try {
+        if (local) {
+          const asked = conversation.step === "gathering" || conversation.step === "awaiting_choice" ? (conversation.lastReply ?? undefined) : undefined;
+          const onModel = (meta: ExtractionMeta) => {
+            metrics.rounds = 1;
+            metrics.provider = meta.provider;
+            metrics.model = meta.model;
+            metrics.promptVersion = meta.promptVersion;
+            metrics.inputTokens = meta.inputTokens ?? 0;
+            metrics.outputTokens = meta.outputTokens ?? 0;
+          };
+          return { descriptor: await runExtractionTurn(ctx, local, { text, message, asked, signal, onModel }), ctx };
+        }
         descriptor = await runModel(ctx, text, { medical: message.medical, languageKnown: message.language !== null, date, times, move: readMove(message.plain, today) }, conversation.intent, metrics, signal);
       } catch (error) {
         if (error instanceof ToolFailed) return { descriptor: fixedReply("error.tool_failed", ctx.language, { errorCode: "tool_failed" }), ctx };
@@ -523,6 +554,8 @@ type Metrics = {
   retries: number;
   provider: string | null;
   model: string | null;
+  /* Only the local model's prompt has one (plan 91). Logged, not stored. */
+  promptVersion?: string;
 };
 
 /* A read failed for a reason other than "not found": the turn ends with the tool_failed reply. */

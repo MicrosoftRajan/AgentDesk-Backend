@@ -116,6 +116,19 @@ describe("prompt versions (plan 90)", () => {
     const others = new Set([...loadCases().map((c) => c.transcript), ...dev.map((c) => c.transcript), ...Object.values(PROMPTS).flatMap((p) => p.examples.map((e) => e.message))].map((t) => t.toLowerCase()));
     for (const c of final) assert.ok(!others.has(c.transcript.toLowerCase()), c.id);
   });
+  it("the blind set of plan 92 repeats no other sentence", () => {
+    const blind = loadSet("people-final");
+    assert.equal(blind.length, 60);
+    const others = new Set([...loadCases(), ...dev, ...loadSet("final"), ...loadSet("people")].map((c) => c.transcript.toLowerCase()));
+    for (const c of blind) assert.ok(!others.has(c.transcript.toLowerCase()), c.id);
+  });
+  it("the blind set of plan 93 repeats no other sentence: 100, 25 per language group", () => {
+    const blind = loadSet("proof-final");
+    assert.equal(blind.length, 100);
+    for (const lang of ["en", "hi", "hinglish", "mixed"]) assert.equal(blind.filter((c) => c.lang === lang).length, 25);
+    const others = new Set([...loadCases(), ...dev, ...loadSet("final"), ...loadSet("people"), ...loadSet("people-final")].map((c) => c.transcript.toLowerCase()));
+    for (const c of blind) assert.ok(!others.has(c.transcript.toLowerCase()), c.id);
+  });
   it("a change that finds nothing is an error", () => assert.throws(() => change("abc", [["x", "y"]]), /exactly once/));
 });
 
@@ -134,7 +147,7 @@ describe("options and the freeze (plan 90)", () => {
   });
   it("the contract's hash follows its code", () => assert.notEqual(contractHash(), contractHash((f) => `${f} changed`)));
   it("a final set is run once; one that was cut short may be repeated", () => {
-    assert.deepEqual([...FROZEN_SETS], ["holdout", "final"]);
+    assert.deepEqual([...FROZEN_SETS], ["holdout", "final", "people-final", "proof-final", "blind-final"]);
     assert.equal(alreadyRun("final", [meta({ set: "final" })]), true);
     assert.equal(alreadyRun("final", [meta({ set: "final", complete: false }), meta()]), false);
   });

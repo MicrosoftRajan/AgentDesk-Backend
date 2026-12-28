@@ -161,3 +161,24 @@ The zero did not hold on new sentences. That is what the final set is for.
 2. New test sentences for that rule, and a run with zero blockers.
 
 After that a development-only 2.8, switched off by default, is reasonable: the remaining mistakes mostly cause extra questions. The missed quality gates still rule out real use.
+
+## Addendum: the caller rule (plan 92, 2026-12-28)
+
+**Verdict: still blocked.** The rule removes most wrong patients, not all. It is in `extraction.caller.ts`; prompt, model and settings are unchanged.
+
+| Same replies, before and after the rule | Before | After |
+|---|---:|---:|
+| Wrong patient accepted: 588 cases of phase 2.7 (prompt 6) | 2 | **0** |
+| Wrong or doubtful patient accepted: 60 new blind cases | 16 | **1** (`hi-relayed-504`) |
+| Wrong picks the check would accept, blind cases, trying every word | 194 | **7** |
+| Needless questions, 588 cases | 59 of 266 | 61 of 266 |
+
+- **The one that got through:** the visit is booked "at the request of" someone, a wording the rule doesn't know. The model picked that person.
+- **The other open picks:** the same wording in English, "I can't work out which one" in Hindi, Hinglish and mixed script, and two ordinary words. The model didn't pick them in this run. `test/eval-extraction-any-reply.test.ts` lists all seven.
+- **Cost:** in 4 blind cases (`*-relayed-508`) the caller really is the patient, and the server asks anyway.
+- **The model by itself** named the caller in 13 of the 60 cases, mostly in Hindi, Hinglish and mixed script. The contract stopped 12: most through the new rule, some through older checks.
+- **On these 60 cases** 25 were right from start to finish. They are the hardest kind, not typical messages.
+- **The run:** the first attempt stopped before its first case because of swap, and was repeated unchanged. The sentences' checksum was recorded before it (`f4a34868…`). Nothing was changed afterwards.
+- These 60 sentences have now been used. A better rule needs new ones.
+
+**Why it isn't enough:** the rule lists the ways to say that somebody is only the caller, and there is always another way. The safer direction is the reverse: accept a patient only when the message ties the visit to that person, and ask otherwise.

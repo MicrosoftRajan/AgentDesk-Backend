@@ -62,7 +62,7 @@ export type Frozen = { promptVersion: string; promptSha256: string; mode: string
 const src = (file: string) => readFileSync(path.join(__dirname, "../src/modules/ai", file), "utf8");
 /* The code that decides the final result. */
 export const contractHash = (read = src) =>
-  createHash("sha256").update(["evidence", "intent", "schema", "validate"].map((f) => read(`extraction/extraction.${f}.ts`)).concat(["assistant.normalize.ts", "assistant.move.ts", "tools/names.ts"].map(read)).join("\0")).digest("hex");
+  createHash("sha256").update(["caller", "evidence", "intent", "schema", "validate"].map((f) => read(`extraction/extraction.${f}.ts`)).concat(["assistant.normalize.ts", "assistant.move.ts", "tools/names.ts"].map(read)).join("\0")).digest("hex");
 
 export const settingsOf = (o: Pick<Options, "prompt" | "mode" | "context">, modelSha256: string, contractSha256: string): Frozen => ({
   promptVersion: o.prompt, promptSha256: promptHash(PROMPTS[o.prompt]!.text), mode: o.mode, context: o.context, modelSha256, contractSha256,
@@ -143,6 +143,7 @@ async function main() {
   if (problems.length) throw new Error(problems.join("; "));
 
   const all = loadSet(o.set);
+  if (all.length === 0) throw new Error(`the ${o.set} set has no sentences yet`);
   const cases = choose(all, o);
   const startedAt = new Date().toISOString();
   const scope = cases.length === all.length ? "all" : [o.lang && `lang=${o.lang}`, o.sample && `sample=${o.sample}`].filter(Boolean).join(" ");

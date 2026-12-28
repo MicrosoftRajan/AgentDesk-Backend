@@ -1,4 +1,4 @@
-/* Plan 88: asks a model to extract, once. Not used by the running server.
+/* Plan 88: asks a model to extract, once. The server uses it only with AI_STAFF_PROVIDER=local (plan 91).
 
 requestEnvelope (services/llm/turn.ts) isn't used, because it makes a second call to repair a bad reply.
 Here a bad reply is a failure: one message is sent at most once, to one provider. The caller sees an
@@ -9,7 +9,7 @@ import { LlmError, type LlmProvider, type LlmResult } from "../../../services/ll
 import { chooseMode } from "../../../services/llm/turn";
 import { MESSAGE_MAX } from "../assistant.normalize";
 import { EXTRACTION_PROMPT, EXTRACTION_PROMPT_VERSION } from "./extraction.prompt";
-import { EXTRACTION } from "./extraction.schema";
+import { EXTRACTION, type RawExtraction } from "./extraction.schema";
 import { validateExtraction, type ExtractionResult } from "./extraction.validate";
 
 /* prompt: another version of the prompt, for comparing them (plan 90). Missing: the current one. */
@@ -28,13 +28,15 @@ export async function requestExtraction(provider: LlmProvider, transcript: strin
   return { ...result, turn };
 }
 
-/* One call, then the strict schema, then the contract. "valid" still isn't permission to act. */
-export async function extract(provider: LlmProvider, transcript: string, today: string, options: ExtractionOptions): Promise<{ result: ExtractionResult; meta: ExtractionMeta }> {
+/* One call, then the strict schema, then the contract. "valid" still isn't permission to act. raw is what
+the model said, unchecked: plan 91 uses it only to look up names for read-only questions, after checkName. */
+export async function extract(provider: LlmProvider, transcript: string, today: string, options: ExtractionOptions): Promise<{ result: ExtractionResult; raw: RawExtraction; meta: ExtractionMeta }> {
   const reply = await requestExtraction(provider, transcript, options);
   const parsed = EXTRACTION.zod.safeParse(reply.turn.value);
   if (!parsed.success) throw new LlmError("bad_output");
   return {
     result: validateExtraction(parsed.data, transcript, today),
+    raw: parsed.data,
     meta: {
       provider: reply.provider,
       model: reply.model,

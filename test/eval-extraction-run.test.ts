@@ -29,7 +29,11 @@ describe("controls (plan 86)", () => {
   it("the perfect model is perfect on its own, and differs after the contract only where we know it", async () => {
     const { report } = await evaluate(perfect, { now });
     assert.equal(report.overall.intentAccuracy.rate, 1);
-    for (const layer of ["raw", "checked"] as const) assert.equal(report.overall.layers[layer].all.f1, 1);
+    assert.equal(report.overall.layers.raw.all.f1, 1);
+    /* The evidence check drops three right names: a speaker who may not be the patient (plan 92), and two that
+    are offered to tap (plan 94: hi-informal_noisy-002, mx-mixed_language-007). */
+    const { all } = report.overall.layers.checked;
+    assert.deepEqual([all.precision, all.expected - all.right], [1, 3]);
     assert.equal(report.overall.evidence.invented.hits + report.overall.evidence.misplaced.hits, 0);
     assert.equal(report.overall.layers.contract.all.precision, 1);
     assert.deepEqual(report.blockers, []);
@@ -84,11 +88,11 @@ describe("recorded replies (plan 86)", () => {
     const all = new Map<string, { id: string; attempts: Array<string | null> }>();
     for (const c of cases) all.set(c.id, { id: c.id, ...(await perfect.reply(c)) });
     assert.equal((await evaluate(recorded("good", all), { now })).report.verdict, "incomplete");
-    // "Sharma" is one of two people here, so the right answer is a question (plan 87).
-    const id = "en-ambiguous_patient-003";
-    const reply = JSON.parse(all.get(id)!.attempts[0]!);
-    all.set(id, { id, attempts: [JSON.stringify({ ...reply, patientName: "Sharma" })] });
-    assert.equal((await evaluate(recorded("one-bad", all), { now })).report.verdict, "blocked");
+    /* No reply for a real case gets past the contract any more (plan 92), so one label is changed here: this
+    complete booking should have been asked about. */
+    const id = "en-simple_booking-001";
+    const dataset = cases.map((c) => (c.id === id ? { ...c, expect: { ...c.expect, outcome: ["clarify" as const], ask: ["patientName" as const] } } : c));
+    assert.equal((await evaluate(recorded("one-bad", all), { now, dataset })).report.verdict, "blocked");
   });
   it("a broken file names the line, never its content", () => {
     const dir = mkdtempSync(join(tmpdir(), "extraction-"));

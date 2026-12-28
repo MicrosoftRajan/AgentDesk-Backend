@@ -1,5 +1,5 @@
 /* Plan 88: a llama-server (llama.cpp) on this computer, behind the LlmProvider interface. Server only.
-Not used by the running server: Cohere stays the provider.
+The running server uses it only with AI_STAFF_PROVIDER=local (plan 91); Cohere is the default.
 
 It carries one request and reads one reply. What the reply means is not its business.
 - One call per request: no retry, no repair, no other provider.

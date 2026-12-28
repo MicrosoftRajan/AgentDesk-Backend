@@ -6,11 +6,12 @@ way and must then appear as whole words. Similar spellings, other scripts and pa
 count: a quote that isn't there is dropped, never repaired. */
 import { AM_WORDS, asciiDigits, findDates, findTimes, nfc, PM_WORDS, tokenize, type Span } from "../assistant.normalize";
 import { nameWords } from "../tools/names";
+import { isEveryday, patientPlaces } from "./extraction.caller";
 
 /* A piece of the cleaned transcript. */
 export type Evidence = { text: string; start: number; end: number };
 export type NameField = { name: string; evidence: Evidence };
-export type NameProblem = "not_in_transcript" | "not_a_name" | "wrong_role" | "ambiguous";
+export type NameProblem = "not_in_transcript" | "not_a_name" | "wrong_role" | "ambiguous" | "unconfirmed";
 
 export const cleanText = (text: string) => tokenize(asciiDigits(text.replace(/[\u200c\u200d\ufeff]/g, "").normalize("NFC")).toLowerCase()).join(" ");
 
@@ -111,6 +112,8 @@ function rejected(plain: string, at: Evidence, role: "patient" | "doctor" | "spe
 const RELATIVES = setOf(
   "father mother son daughter wife husband brother sister dad daddy mom mum mummy mummi mammi mami papa pita maa mata grandfather grandmother grandson granddaughter " +
     "uncle aunt aunty cousin nephew niece child kid baby parents family friend neighbour neighbor colleague " +
+    "saala saale saali jija jijaji bhabhi devar jeth jethani devrani nanad pota pote poti nati fiance fiancee boyfriend girlfriend partner boss roommate flatmate godson goddaughter stepson stepdaughter " +
+    "साला साले साली जीजा जीजाजी भाभी देवर जेठ जेठानी देवरानी ननद पोता पोते पोती बॉस " +
     "father-in-law mother-in-law son-in-law daughter-in-law brother-in-law sister-in-law " +
     "beta bete beti patni biwi pati bhai bhaiya behen behan bahan didi dada dadi nana nani chacha chachi mama bua mausi saas sasur bahu damad dost padosi ladka ladke ladki bachcha bachche bacche bachchi " +
     "पिता पिताजी माता माताजी माँ मां पापा मम्मी मम्मा बेटा बेटे बेटी पत्नी बीवी पति भाई भैया बहन बहू दामाद दीदी दादा दादी नाना नानी चाचा चाची मामा मामी बुआ मौसी सास ससुर दोस्त पड़ोसी लड़का लड़के लड़की बच्चा बच्चे बच्ची परिवार वाइफ हस्बैंड फादर मदर",
@@ -147,8 +150,13 @@ const isKind = (word: string) => KINDS.has(word) || /(?:ologist|iatrist|iatricia
 /* "[skin] doctor", "[haddi] ke doctor", with no title before it. "Sharma doctor" is asked about too. */
 const DOCTOR_AFTER = new RegExp(`^ (?:(?:ke|ka|ki|wale|wala|wali|के|का|की|वाले|वाला|वाली) ){0,2}${TITLE}(?= |$)`);
 
+/* Plan 94: without a title, a doctor has to be tied to the visit: "with Rao", "Rao ke saath", "Rao wali
+visit", "is Rao free". Otherwise a caller could be taken as the doctor ("Farhan ka phone aaya"). */
+const WITH_AFTER = new RegExp(`^ (?:(?:ji|sahab|${nfc("जी|साहब")}) )?(?:[^ ]+ (?:wale|wala|${nfc("वाले|वाला")}) ${TITLE} )?(?:(?:ke|k|${nfc("के")}) (?:saath|sath|paas|pass|${nfc("साथ|पास")})|wali|wala|free|available|khali|${nfc("वाली|वाला|खाली|ख़ाली")})(?= |$)`);
+const WITH_BEFORE = /(?:^| )(?:with|see|under) $/;
+
 /* Never a name, and easily quoted as one. */
-const NEAR_NAMES = setOf("paas pass need needs want wants fix dikhana dikhao de give get पास दे दिखाना दिखाओ");
+const NEAR_NAMES = setOf("see seen meet visit milna milne milni milwana मिलना मिलने मिलनी मिलवाना paas pass need needs want wants fix dikhana dikhao de give get पास दे दिखाना दिखाओ");
 
 /* A name the model quoted, checked for one role. A specialization is a description, so ordinary words may
 be part of it ("bacchon ke doctor"). */
@@ -159,6 +167,8 @@ export function checkName(plain: string, quote: string, role: "patient" | "docto
   const ordinary = (w: string) => COMMON_WORDS.has(w) || PATIENT_WORDS.has(w) || (role !== "specialization" && (NOT_NAMES.has(w) || NEAR_NAMES.has(w) || RELATIVES.has(w) || isKind(w) || /^\d+$/.test(w)));
   if (words.every(ordinary) || (role !== "specialization" && words.some(ordinary))) return { problem: "not_a_name" };
 
+  if (role === "patient" && words.some(isEveryday)) return { problem: "not_a_name" };
+
   const places = findQuote(plain, words.join(" "));
   if (places.length === 0) return { problem: "not_in_transcript" };
   const whens = [...findDates(plain), ...findTimes(plain)];
@@ -166,8 +176,14 @@ export function checkName(plain: string, quote: string, role: "patient" | "docto
   if (names.length === 0) return { problem: "not_a_name" };
 
   if (role === "patient" && RELATIVES_VISIT.test(plain)) return { problem: "wrong_role" };
-  const own = role === "patient" ? names.filter((p) => !ofRelative(plain, p)) : names;
+  let own = role === "patient" ? names.filter((p) => !ofRelative(plain, p)) : names;
   if (own.length === 0) return { problem: "wrong_role" };
+  if (role === "patient") {
+    if (own.every((p) => oneOfSeveral(plain, p) || rejected(plain, p, role))) return { problem: "ambiguous" };
+    const theirs = patientPlaces(plain, own, (w) => ordinary(w) || /^\d/.test(w), isTitle, (w) => RELATIVES.has(w), (at) => rejected(plain, { text: plain.slice(at.start, at.end), ...at }, role));
+    if (typeof theirs === "string") return { problem: theirs };
+    own = theirs;
+  }
 
   const labelled = own.map((p) => ({ place: p, label: labelBefore(plain, p.start) }));
   const best = role === "specialization" ? labelled[0] : labelled.find((x) => x.label === role) ?? labelled.find((x) => x.label === null);
@@ -175,5 +191,6 @@ export function checkName(plain: string, quote: string, role: "patient" | "docto
   /* "Sharma doctor" and "skin doctor" look the same, so a word before "doctor" is a name only with a title. */
   if (role === "doctor" && (isTitle(words.at(-1)!) || (best.label !== "doctor" && DOCTOR_AFTER.test(plain.slice(best.place.end))))) return { problem: "not_a_name" };
   if (oneOfSeveral(plain, best.place) || rejected(plain, best.place, role)) return { problem: "ambiguous" };
+  if (role === "doctor" && best.label !== "doctor" && !WITH_AFTER.test(plain.slice(best.place.end)) && !WITH_BEFORE.test(plain.slice(0, best.place.start))) return { problem: "wrong_role" };
   return { name: best.place.text, evidence: best.place };
 }

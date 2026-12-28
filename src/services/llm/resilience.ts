@@ -77,6 +77,8 @@ export class CircuitBreaker {
 export type ResilienceOptions = {
   deadlineMs?: number;
   breaker?: CircuitBreaker;
+  /* Plan 91: false means one attempt only. Default: one retry. */
+  retry?: boolean;
   clock?: () => number;
   random?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -115,7 +117,7 @@ export function withResilience(inner: LlmProvider, options: ResilienceOptions = 
       try {
         return { ...(await attempt(req, remaining())), retries: 0 };
       } catch (error) {
-        if (!isLlmError(error) || !RETRIABLE(error.code) || req.signal.aborted) throw error;
+        if (options.retry === false || !isLlmError(error) || !RETRIABLE(error.code) || req.signal.aborted) throw error;
         const wait = 300 + Math.floor(random() * 500);
         if (remaining() - wait <= 0) throw error;
         await sleep(wait);

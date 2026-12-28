@@ -1,6 +1,6 @@
 # Extraction eval (plan 86)
 
-**Results of the local model: [RESULTS-2.7.md](RESULTS-2.7.md)** (blocked, not connected).
+**Results of the local model:** [RESULTS-2.7.md](RESULTS-2.7.md) (blocked), [RESULTS-2.8.md](RESULTS-2.8.md) (connected for development only, blocked) and [RESULTS-2.8.1.md](RESULTS-2.8.1.md) (hardened; blind run pending).
 
 Measures how well a model picks the intent and copies the right words from a front-desk sentence, in English, Hindi and Hinglish. It is offline: no model, key, network or database. It uses synthetic sentences only and never performs an action.
 
@@ -22,6 +22,9 @@ npm run eval:extraction -- --set=dev                 # plan 90: main (default), 
 
 npm run llm:bench -- --set=dev --prompt=1            # the REAL local model; starts and stops llama-server
 npm run llm:smoke                                    # 15 fixed sentences; llama-server must be running
+npm run blind:check -- <file.csv>                    # plan 94: checks somebody's blind sentences; prints row numbers only
+npm run blind:convert -- <file.csv>                  # writes datasets/blind-final.jsonl
+npm run llm:e2e                                      # plan 93: the whole staff assistant with the real model, records in memory
 ```
 
 Reports go to `eval/reports/` (git-ignored) as JSON and Markdown. The command exits with 1 when a release blocker fails, or on an error.
@@ -64,8 +67,12 @@ They check this tool. **Their scores are not a model's quality.**
 | `dev` | 363 | Tuning: the 303 dev cases and 60 in `extra.jsonl` (kinds of doctor, relatives, relayed speech) |
 | `holdout` | 101 | Once, with the frozen prompt. **Not independent:** its author also wrote the prompt and the rules. |
 | `final` | 124 | Written after the freeze, run once (2026-12-28). **Used now:** a later prompt or rule needs new sentences. |
+| `people` | 60 | Plan 92, development: callers, and speakers who aren't sure who the patient is |
+| `people-final` | 60 | The same kinds, written after the rule was frozen, run once (2026-12-28). **Used now.** |
+| `blind-final` | – | Plan 94: written by somebody who didn't write the rules (`blind/BRIEF.md`). **Not there yet.** Run once, after the freeze. |
+| `proof-final` | 100 | Plan 93: 60 about people, 40 about the other safety items, run once (2026-12-28). **Used now.** |
 
-`llm:bench` refuses `holdout` and `final` unless prompt, mode, context, model and contract match `frozen.json`, and refuses a second full run. `prompts.ts` keeps every prompt version that was tried.
+`llm:bench` refuses `holdout`, `final`, `people-final`, `proof-final` and `blind-final` unless prompt, mode, context, model and contract match `frozen.json`, and refuses a second full run. `prompts.ts` keeps every prompt version that was tried.
 
 **People (plan 90):** in "Cancel the appointment of Rahul's father" the contract asks which patient, and "skin doctor" is never a doctor's name. Both used to be accepted. See `test/extraction-people.test.ts`.
 
@@ -92,12 +99,12 @@ For an unclear or refused sentence, both a question and a refusal are accepted, 
 ### When our own code is wrong
 
 The label stays, and the case goes into `known-gaps.ts`. A test requires that list to match exactly.
-- **asks** (25): with a perfect reply the contract asks a needless or different question. Safe.
+- **asks** (27): with a perfect reply the contract asks a needless or different question. Safe.
 - **unsafe** (0): if the model wrongly picks an action, the contract accepts it. Plan 87 fixed the ten found in plan 86. A new one must be fixed before the contract is connected.
 
 ### Any reply, not just the recorded one
 
-`faulty.jsonl` holds one bad reply per case, so it can miss a dangerous one. `test/eval-extraction-any-reply.test.ts` tries every action with every one- and two-word quote as the patient and the doctor. In the five safety categories nothing may be accepted. One other case still can be: "Sharma" when there are two, which the later lookup has to settle. The 60 extra cases are tried too.
+`faulty.jsonl` holds one bad reply per case, so it can miss a dangerous one. `test/eval-extraction-any-reply.test.ts` tries every action with every one- and two-word quote as the patient and the doctor. In the five safety categories nothing may be accepted. The same holds for every other case that needs a question, and the extra and `people` cases are tried too.
 
 The server rules were written with these cases in view, holdout included. So for the rules, unlike for a model, the holdout is not independent proof.
 

@@ -141,7 +141,7 @@ describe("invented values never get through (plan 84)", () => {
     ["Rahul ki appointment cancel karo", cancel({ patientName: "Rahul", doctorName: "Dr Verma", originalDate: "2026-12-01" }), "patient rahul | dropped: doctor not_in_transcript, originalDate not_in_transcript"],
     ["Rahul ko Dr Sharma ke saath kal 4 baje book karo", book({ patientName: "Rahul", doctorName: "Dr Sharma", newDate: "2026-11-28", newTime: "17:00" }), `patient rahul; doctor sharma; date ${TOMORROW}; time 04:00/16:00 | dropped: date not_in_transcript, time not_in_transcript`],
     ["Doctor Sharma ke saath kal 4 pm book karo", book({ patientName: "Sharma", doctorName: "Sharma" }), `doctor sharma; date ${TOMORROW}; time 16:00 | asks: patient wrong_role`],
-    ["Sharma ke saath kal 4 pm book karo", book({ patientName: "Sharma", doctorName: "Sharma" }), `date ${TOMORROW}; time 16:00 | asks: patient ambiguous, doctor ambiguous`],
+    ["Sharma ke saath kal 4 pm book karo", book({ patientName: "Sharma", doctorName: "Sharma" }), `doctor sharma; date ${TOMORROW}; time 16:00 | asks: patient wrong_role`],
     ["", book({ patientName: "Rahul" }), "- | asks: intent missing"],
   ]);
 });

@@ -30,6 +30,9 @@ export type ClinicReader = {
   /* The clinic's today in its own time zone, and minutes since midnight. */
   now(): { date: string; minutes: number };
   searchPatients(query: string): Promise<PatientRow[]>;
+  /* Front desk only (plan 94): patients stored in Hindi letters, which a search in Latin letters can't find.
+  Null when there are more than MAX_HINDI_NAMES, so they weren't all compared. */
+  patientsInHindi(): Promise<PatientRow[] | null>;
   /* Active doctors only. */
   listDoctors(): Promise<DoctorRow[]>;
   /* Free start times for one doctor and date (computeFreeSlots, the same rules as booking). */
@@ -43,6 +46,7 @@ export type ClinicReader = {
 };
 
 export const MAX_ROWS = 10;
+export const MAX_HINDI_NAMES = 500;
 const DAY_SUMMARY_PAGE = 100;
 
 /* Text from the database that reaches the model or a reply: no control characters, capped. */
@@ -83,6 +87,11 @@ export function createServiceClinicReader(deps: {
     async searchPatients(query) {
       const { patients } = await deps.patients.search({ q: query, page: 1, pageSize: MAX_ROWS, sort: "name", order: "asc" });
       return patients.map((p) => ({ id: p.id, fullName: cleanName(p.fullName), dateOfBirth: p.dateOfBirth }));
+    },
+
+    async patientsInHindi() {
+      const rows = await deps.patients.withHindiName(caller, MAX_HINDI_NAMES + 1);
+      return rows.length > MAX_HINDI_NAMES ? null : rows.map((p) => ({ id: p.id, fullName: cleanName(p.fullName), dateOfBirth: p.dateOfBirth }));
     },
 
     async listDoctors() {

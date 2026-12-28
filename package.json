@@ -13,6 +13,10 @@
     "test:llm": "tsx --test --test-concurrency=1 test/llm-real/*.test.ts",
     "llm:smoke": "tsx scripts/llm-smoke.ts",
     "llm:bench": "tsx scripts/llm-bench.ts",
+    "llm:e2e": "tsx scripts/llm-e2e.ts",
+    "blind:template": "tsx scripts/blind-set.ts template",
+    "blind:check": "tsx scripts/blind-set.ts check",
+    "blind:convert": "tsx scripts/blind-set.ts convert",
     "eval:ai": "tsx eval/run.ts",
     "eval:extraction": "tsx eval/extraction/run.ts",
     "hf:verify": "tsx scripts/hf-verify.ts"

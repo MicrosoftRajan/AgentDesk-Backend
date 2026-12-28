@@ -34,11 +34,14 @@ import { draftTokenKey } from "./modules/ai/assistant.draft-token";
 import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
 import { createCohereProvider } from "./services/llm/cohere.adapter";
 import { CircuitBreaker, withResilience } from "./services/llm/resilience";
+import { createStaffExtraction, describeProviders } from "./services/llm/select";
+import { parseStaffProviderEnv, type StaffProviderEnv } from "./config/staff-provider-env";
 import { createAsrService } from "./modules/asr/asr.service";
 import { createWhisperServerProvider } from "./services/asr/whisper-server.adapter";
 
 let env: Env;
 let authEnv: AuthEnv;
+let staffProvider: StaffProviderEnv;
 
 try {
   const issues: string[] = [];
@@ -53,9 +56,12 @@ try {
   };
   const parsedEnv = attempt(() => parseEnv(process.env));
   const parsedAuthEnv = attempt(() => parseAuthEnv(process.env));
-  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv) throw new EnvValidationError(issues);
+  // Plans 91 and 93: Cohere unless AI_STAFF_PROVIDER=local, which is refused outside local development.
+  const parsedStaffProvider = attempt(() => parseStaffProviderEnv(process.env));
+  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedStaffProvider) throw new EnvValidationError(issues);
   env = parsedEnv;
   authEnv = parsedAuthEnv;
+  staffProvider = parsedStaffProvider;
 } catch (error) {
   if (!(error instanceof EnvValidationError)) throw error;
   console.error(error.message);
@@ -96,11 +102,14 @@ void assertSchemaReady(database.db).then(
 );
 
 function start(aiSchemaReady: boolean) {
-// Plan 70d: the staff assistant. Cohere only (AI_PROVIDER stays cohere); no key → 503.
+// Plan 70d: the assistant. Cohere (AI_PROVIDER stays cohere); no key → 503.
 const aiBreaker = new CircuitBreaker();
 const aiProvider = env.COHERE_API_KEY
   ? withResilience(createCohereProvider({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL }), { breaker: aiBreaker })
   : undefined;
+// Plan 91: undefined unless AI_STAFF_PROVIDER=local. There is no fallback between the two.
+const staffExtraction = createStaffExtraction(staffProvider);
+console.info(describeProviders(staffProvider, aiProvider !== undefined));
 const aiConversations = createDrizzleConversationsRepository(database.db);
 const aiActions = createDrizzleActionsRepository(database.db);
 const liveHub = createLiveHub();
@@ -190,6 +199,7 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     conversations: aiConversations,
     provider: aiProvider,
     breaker: aiBreaker,
+    staffExtraction,
     schemaReady: () => aiSchemaReady,
     // Plan 70g (Q3): the patient surface stays closed unless AI_PATIENT_ASSISTANT=1.
     patientSurface: () => env.AI_PATIENT_ASSISTANT,

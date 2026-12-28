@@ -36,7 +36,7 @@ const MAX_SPELLINGS = 16;
 
 /* The Latin spellings of a Hindi word. A consonant carries a silent-or-spoken "a": it is dropped at the
 end of a word, and may be dropped between two spoken syllables (मेहता is Mehta, रोहन is Rohan). */
-function latinSpellings(word: string): string[] {
+export function latinSpellings(word: string): string[] {
   type Unit = { text: string; vowel: string | null; consonant: boolean };
   const units: Unit[] = [];
   const chars = [...word];

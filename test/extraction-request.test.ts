@@ -159,10 +159,15 @@ describe("boundaries (plan 88)", () => {
   const src = join(__dirname, "../src");
   const NEW = ["config/local-llm-env.ts", "services/llm/local.adapter.ts", "modules/ai/extraction/extraction.prompt.ts", "modules/ai/extraction/extraction.request.ts"];
   const code = (f: string) => readFileSync(join(src, f), "utf8");
-  it("no file of the running server uses the local model", () => {
+  /* Plan 93: the local model is reachable from these files only, and index.ts sees just the selection. */
+  it("only these files use the local model", () => {
     const others = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !NEW.includes(f));
     assert.ok(others.length > 50);
-    for (const f of others) assert.doesNotMatch(code(f), /local-llm-env|local\.adapter|extraction\.request|extraction\.prompt|LOCAL_LLM_/, f);
+    const users = others.filter((f) => /local-llm-env|local\.adapter|extraction\.request|extraction\.prompt|LOCAL_LLM_/.test(code(f)));
+    assert.deepEqual(users.sort(), ["config/staff-provider-env.ts", "modules/ai/assistant.service.ts", "modules/ai/understanding/extraction-turn.ts", "services/llm/select.ts"]);
+    const selecting = others.filter((f) => /createStaffExtraction|parseStaffProviderEnv/.test(code(f)));
+    assert.deepEqual(selecting.sort(), ["config/staff-provider-env.ts", "index.ts", "services/llm/select.ts"]);
+    for (const f of ["services/llm/select.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/resolve.ts", "modules/ai/understanding/answer.ts"]) assert.doesNotMatch(code(f), /cohere\.adapter|services\/cohere|drizzle|repository|writer|process\.env|console\./, f);
   });
   it("the new files reach no database, route, record or Cohere client", () => {
     for (const f of NEW) {

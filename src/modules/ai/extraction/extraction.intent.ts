@@ -119,7 +119,7 @@ const ASKS_AFTER = new RegExp(
     `)${END}`,
 );
 const KYA = any("kya", "क्या");
-const QUESTION_AFTER = new RegExp(`^${FILLER}(?:(?: ${KARO})?(?: ${any("hai", "hain", "h", "है", "हैं")})?| ${WISH}(?: [^ ]+){0,3}) ${KYA}${END}`);
+const QUESTION_AFTER = new RegExp(`^${FILLER}(?: ${KAR} ${any("do", "दो")}|(?: ${KARO})?(?: ${any("hai", "hain", "h", "है", "हैं")})?| ${WISH}(?: [^ ]+){0,3}) ${KYA}${END}`);
 /* "Kya cancel karni hai". Not "kya aap cancel kar sakte hain". */
 const KYA_FIRST = new RegExp(`^${KYA} `);
 const WISH_AFTER = new RegExp(`^${FILLER} (?:${WISH}|${any("karein", "karen", "करें")})${END}`);
@@ -135,7 +135,9 @@ const WANTS_TO = new RegExp(
     `(?: ${any("you", "me", "us", "him", "her", "them", "the", "clinic", "doctor", "also", "now", "just", "in")}){0,2} to $`,
 );
 const SOMEONE_ELSE = new RegExp(`${START}(?:(?<!(?:can|could|shall) )we|${any("i", "he", "she", "they", "who", "people", "anyone", "someone", "nobody")}|(?<!you )${any("will", "would", "should", "might", "may", "could", "can", "must", "shall")})(?: ${any("just", "also", "probably")})? $`);
-const notAnEnglishRequest = (before: string) => (TO_BEFORE.test(before) && !WANTS_TO.test(before)) || SOMEONE_ELSE.test(before);
+/* "He was going to cancel": a plan, not a request. */
+const ONLY_PLANNED = /(?:^| )(?:was|were|been) (?:just |only )?(?:going|about|planning|thinking|supposed|meant|hoping) (?:to|of) (?:[^ ]+ )?$/;
+const notAnEnglishRequest = (before: string) => ONLY_PLANNED.test(before) || (TO_BEFORE.test(before) && !WANTS_TO.test(before)) || SOMEONE_ELSE.test(before);
 
 /* ---- Taken back ---------------------------------------------------------------------------------- */
 
@@ -151,16 +153,20 @@ const TAKEN_BACK = new RegExp(
       `${any("waisi", "waise", "waisa", "वैसी", "वैसे", "वैसा")} ${any("hi", "ही")}`,
       `${any("zarurat", "zaroorat", "jarurat", "ज़रूरत", "जरूरत")} ${any("nahi", "nahin", "नहीं")}(?=$| ${any("hai", "है")}$)`,
       any("wrong patient", "wrong person", "wrong appointment", "ignore my", "galat patient"),
+      /* "cancel karo lekin use rakhna bhi hai": both can't be meant. "par" alone is also "at 4". */
+      `(?:${any("but", "lekin", "magar", "phir bhi", "लेकिन", "मगर", "फिर भी")}|${any("par", "पर")} ${any("usko", "use", "uski", "isko", "ise", "उसको", "उसे", "उसकी", "इसको", "इसे")})(?: [^ ]+){0,4} ${any("keep", "keeps", "stay", "stays", "rakhna", "rakhni", "rakho", "rakhiye", "rahe", "रखना", "रखनी", "रखो", "रखिए", "रहे")}`,
       any("mazak", "mazaak", "majak", "मज़ाक", "मजाक"),
       `${any("galti", "गलती", "ग़लती")} ${any("se", "से")} ${any("bola", "bol", "keh", "kaha", "बोला", "बोल", "कह", "कहा")}`,
       `${any("ab", "abhi", "filhal", "filhaal", "अब", "अभी", "फिलहाल")} ${NAHI}(?=$| ${DO_IT}${END})`,
       `${any("do", "dena", "dijiye", "hai", "tha", "thi", "nahi", "no", "ruko", "par", "lekin", "but", "actually", "sorry", "ab", "abhi", "please", "wait", "arre", "are", "matlab", "phir", "दो", "देना", "दीजिए", "है", "नहीं", "पर", "लेकिन", "अब", "अभी", "अरे", "मतलब", "फिर")} ${any("mat", "मत")} ${DO_IT}`,
       `${any("nahi", "nahin", "नहीं", "नही")} ${any("nahi", "nahin", "नहीं", "नही")}`,
       `${any("do", "karo", "dena", "dijiye", "hai", "sorry", "actually", "दो", "करो", "देना", "दीजिए", "है")} ${any("nahi", "nahin", "no", "नहीं", "नही")}(?=$)`,
-      any("never mind", "nevermind", "leave it", "leave that", "leave as", "as it is", "forget it", "forget that", "forget about it", "scratch that", "ignore that", "disregard that", "hold on", "changed my mind", "on second thought", "just kidding", "kidding", "joking", "not now", "not yet", "no no", "actually no", "actually not", "actually don't", "actually dont", "no don't", "no dont", "don't do", "dont do", "do not do", "do nothing"),
+      any("never mind", "nevermind", "leave it", "leave that", "leave as", "as it is", "forget it", "forget that", "forget about it", "forget what", "forget i", "let it be", "let him come", "let her come", "don't bother", "dont bother", "better not", "rather not", "scratch that", "ignore that", "disregard that", "hold on", "changed my mind", "on second thought", "just kidding", "kidding", "joking", "not now", "not yet", "no no", "actually no", "actually not", "actually don't", "actually dont", "no don't", "no dont", "don't do", "dont do", "do not do", "do nothing"),
       `keep(?! ${any("him", "her", "them", "me", "us", "the same", "same")}${END})`,
       any("no wait", "oh wait", "but wait", "wait no", "wait not", "wait don't", "wait dont", "wait leave", "wait actually"),
-      `(?<!${any("can't", "to", "cannot")} )(?:wait|no|maybe|stop)(?=$)`,
+      `(?<!${any("can't", "to", "cannot")} )(?:wait|no|maybe|stop|(?:please )?(?:don't|dont|do not))(?=$)`,
+      /* "cancel kar do ... wo ab aa jayega": the reason is gone */
+      `${any("ab", "अब")} ${any("aa", "आ")} ${any("jayega", "jayegi", "jaega", "jaegi", "raha", "rahi", "rahe", "जाएगा", "जाएगी", "जायेगा", "जायेगी", "रहा", "रही", "रहे")}|${any("aa", "आ")} ${any("jayega", "jayegi", "जाएगा", "जाएगी")} ${any("ab", "अब")}`,
     ].join("|") +
     `)${END}`,
 );

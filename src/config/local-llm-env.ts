@@ -1,5 +1,5 @@
-/* Plan 88: settings for a future local llama-server. Nothing in the running server reads them: only code
-that explicitly wants the local model calls parseLocalLlmEnv, so the app starts without them.
+/* Plan 88: settings for the local llama-server. Read only by code that explicitly wants the local model
+(staff-provider-env.ts with AI_STAFF_PROVIDER=local, and the benchmark), so the app starts without them.
 
 Patient words go to this address, so it has to be this computer: 127.0.0.1 or [::1], nothing else. Not
 "localhost" either, which a hosts file can point elsewhere. Docker or another machine needs a new,

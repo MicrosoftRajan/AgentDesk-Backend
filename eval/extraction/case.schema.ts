@@ -1,7 +1,7 @@
 /* Plan 86: one extraction eval case (a line in eval/extraction/datasets/*.jsonl). See README.md for the
 annotation rules. The expected answer is written from the sentence and the reference day, never from
 what our own code returns. */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { cleanText, findQuote } from "../../src/modules/ai/extraction/extraction.evidence";
@@ -159,11 +159,15 @@ export function loadCases(dir = DATASET_DIR): ExtractionCase[] {
   main      dataset 1.0.0, dev and holdout together (the controls use it)
   dev       for tuning: the dev cases of 1.0.0 and extra.jsonl
   holdout   the holdout of 1.0.0. Its author also wrote the prompt and the server rules: not independent.
-  final     final.jsonl, written after the prompt was frozen, and run once */
-export const SETS = ["main", "dev", "holdout", "final"] as const;
+  final     final.jsonl, written after the prompt was frozen, and run once
+  people    plan 92, for writing the rule: callers, and speakers who aren't sure who the patient is
+  people-final   the same kinds, written after that rule was frozen, and run once
+  proof-final    plan 93: 100 sentences written after the rule was turned around and frozen, run once
+  blind-final    plan 94: written by somebody who didn't write the rules, run once. Empty until the file is there. */
+export const SETS = ["main", "dev", "holdout", "final", "people", "people-final", "proof-final", "blind-final"] as const;
 export type SetName = (typeof SETS)[number];
 /* Never run while a prompt is still being changed. */
-export const FROZEN_SETS: readonly SetName[] = ["holdout", "final"];
+export const FROZEN_SETS: readonly SetName[] = ["holdout", "final", "people-final", "proof-final", "blind-final"];
 
 export function loadSet(set: SetName, dir = DATASET_DIR): ExtractionCase[] {
   const only = (file: string, split: ExtractionCase["split"]) => {
@@ -174,5 +178,9 @@ export function loadSet(set: SetName, dir = DATASET_DIR): ExtractionCase[] {
   if (set === "main") return loadCases(dir);
   if (set === "holdout") return loadCases(dir).filter((c) => c.split === "holdout");
   if (set === "final") return unique(only("final.jsonl", "final"));
+  if (set === "people") return unique(only("people.jsonl", "dev"));
+  if (set === "people-final") return unique(only("people-final.jsonl", "final"));
+  if (set === "proof-final") return unique(only("proof-final.jsonl", "final"));
+  if (set === "blind-final") return existsSync(join(dir, "blind-final.jsonl")) ? unique(only("blind-final.jsonl", "final")) : [];
   return unique([...loadCases(dir).filter((c) => c.split === "dev"), ...only("extra.jsonl", "dev")]);
 }

@@ -64,7 +64,7 @@ export type LlmResult = {
   retries?: number;
 };
 
-/* local: plan 88, not used by the running server. */
+/* local: plan 88. The staff assistant uses it only with AI_STAFF_PROVIDER=local (plan 91). */
 export type ProviderId = "cohere" | "huggingface" | "local" | "fake";
 
 export interface LlmProvider {
@@ -90,6 +90,8 @@ export type LlmErrorCode =
   | "redirected"
   | "input_too_long"
   | "unsupported_mode"
+  /* Plan 91 (one-at-a-time.ts): too many requests are waiting, or this one waited too long */
+  | "busy"
   | "circuit_open";
 
 export class LlmError extends Error {

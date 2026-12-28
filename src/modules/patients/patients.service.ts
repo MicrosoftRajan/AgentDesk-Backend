@@ -149,6 +149,12 @@ export function createPatientsService({ repo, clock, timeZone }: PatientsService
       return { patients: rows, pagination: pageInfo(query, total) };
     },
 
+    /* Not a route: only the staff assistant's name lookup, front desk only like search (plan 94). */
+    async withHindiName(caller: Caller, limit: number) {
+      if (caller.role !== "admin" && caller.role !== "receptionist") throw forbidden();
+      return repo.withHindiName(limit);
+    },
+
     async listOwnAppointments(caller: Caller, query: AppointmentsQuery) {
       const record = await ownRecord(caller);
       const { rows, total } = await repo.listAppointments({

@@ -54,6 +54,12 @@ export class FakeClinicReader implements ClinicReader {
     const q = query.toLowerCase();
     return this.patientRows.filter((p) => p.fullName.toLowerCase().split(" ").some((w) => w.startsWith(q)) || p.fullName.toLowerCase().startsWith(q));
   }
+  /* More than can be compared, when set. */
+  tooManyInHindi = false;
+  async patientsInHindi() {
+    this.hit("patientsInHindi");
+    return this.tooManyInHindi ? null : this.patientRows.filter((p) => /[\u0900-\u097F]/.test(p.fullName));
+  }
   async listDoctors() {
     this.hit("listDoctors");
     return this.doctorRows.filter((d) => d.isActive);

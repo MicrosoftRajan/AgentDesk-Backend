@@ -42,6 +42,8 @@ export type Field = (typeof FIELD_ORDER)[number];
 export type Reason =
   | "missing"
   | "ambiguous"
+  /* Probably this patient: they may be offered, never taken (plan 94). */
+  | "unconfirmed"
   | "conflict"
   | "negated"
   | "am_or_pm"
@@ -169,7 +171,7 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
     const checked = said ? checkName(plain, quote, field) : null;
     if (checked && !("problem" in checked)) return checked;
     const reason = checked?.problem;
-    if (reason === "ambiguous" || (reason === "wrong_role" && required)) issues.push({ field, reason });
+    if (reason === "ambiguous" || reason === "unconfirmed" || (reason === "wrong_role" && required)) issues.push({ field, reason });
     else {
       if (reason) dropped.push({ field, reason });
       if (required) issues.push({ field, reason: "missing" });

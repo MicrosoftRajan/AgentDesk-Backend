@@ -11,12 +11,12 @@ Anything that fails becomes a question with fresh choices, never a draft. A tapp
 directly, with no model call. Every reply is a ReplyDescriptor: no text is built here. */
 import type { Intent } from "./assistant.envelope";
 import type { Language } from "./assistant.normalize";
-import { isFrontDesk, matchSlot } from "./assistant.decision";
+import { isFrontDesk, matchSlot, nearestTimes } from "./assistant.decision";
 import type { ReplyDescriptor, ReplyTemplateKey } from "./reply-descriptor";
 import { REPLY_TEMPLATES } from "./reply-descriptor";
 import { MAX_ROWS } from "./tools/clinic";
 import { assignHandle, resolveHandle } from "./tools/handles";
-import { MAX_SLOTS, resolveDate, type ToolContext } from "./tools/registry";
+import { resolveDate, type ToolContext } from "./tools/registry";
 import type { ToolName } from "./tools/specs";
 
 export type FlowContext = ToolContext & {
@@ -55,34 +55,44 @@ function askDoctor(ctx: FlowContext): ReplyDescriptor {
   return reply(ctx, "question.which_doctor", { choices: lastReadOf(ctx, "search_doctors") });
 }
 
-/* A free slot for the doctor on the remembered date, or the question that gets one. */
+/* The slot already chosen still fits what this message says. A time or day the user says wins over the
+slot the model picked: it is only shown part of the day (plan 94). A tapped slot comes with neither. */
+function fitsMessage(ctx: FlowContext, slot: { date: string; startTime: string }): boolean {
+  if (ctx.timeOptions.length > 0 && !ctx.timeOptions.includes(slot.startTime)) return false;
+  const when = ctx.messageDate ? resolveDate(ctx, {}, false) : null;
+  return !when || ("date" in when && when.date === slot.date);
+}
+
+/* A free slot for the doctor on the remembered date, or the question that gets one. Every free time is
+compared with the time asked for; only the choices are limited. */
 async function slotFor(ctx: FlowContext, doctorHandle: string, exclude?: { date: string; startTime: string }): Promise<{ slot: string } | { ask: ReplyDescriptor }> {
   const { state } = ctx;
   const doctor = resolveHandle(state, doctorHandle, "doctor")!;
   const current = resolveHandle(state, state.entities.slot, "slot");
-  if (current && current.doctorId === doctor.id && !(exclude && exclude.date === current.date && exclude.startTime === current.startTime)) {
+  if (current && current.doctorId === doctor.id && fitsMessage(ctx, current) && !(exclude && exclude.date === current.date && exclude.startTime === current.startTime)) {
     return { slot: state.entities.slot! };
   }
   const when = resolveDate(ctx, {}, false);
   if (!when) return { ask: reply(ctx, "question.which_date") };
   if ("outside" in when) return { ask: reply(ctx, "question.which_date", { args: { date: when.outside } }) };
   state.entities.date = when.date;
+  state.entities.slot = undefined;
 
   const times = (await ctx.track("check_free_times", () => ctx.reader.freeSlots(doctor.id, when.date)))
-    .filter((t) => !(exclude && exclude.date === when.date && exclude.startTime === t))
-    .slice(0, MAX_SLOTS);
+    .filter((t) => !(exclude && exclude.date === when.date && exclude.startTime === t));
   if (times.length === 0) return { ask: reply(ctx, "question.which_date", { args: { doctor: doctorHandle, date: when.date, count: 0 } }) };
 
   const wanted = ctx.timeOptions.length ? ctx.timeOptions : state.entities.time ? [state.entities.time] : [];
   const hit = matchSlot(times, wanted);
-  const handles = times.map((t) => assignHandle(state, { type: "slot", doctorId: doctor.id, date: when.date, startTime: t }));
+  const slot = (startTime: string) => assignHandle(state, { type: "slot", doctorId: doctor.id, date: when.date, startTime });
   if (hit) {
-    const handle = handles[times.indexOf(hit)]!;
-    state.entities.slot = handle;
-    return { slot: handle };
+    state.entities.slot = slot(hit);
+    return { slot: state.entities.slot };
   }
+  /* "8 baje" with 08:00 and 20:00 both free: only those two. */
+  const both = times.filter((t) => wanted.includes(t));
   const asked = wanted.length === 1 ? wanted[0] : undefined;
-  return { ask: reply(ctx, "question.which_slot", { args: { doctor: doctorHandle, date: when.date, time: asked }, choices: handles }) };
+  return { ask: reply(ctx, "question.which_slot", { args: { doctor: doctorHandle, date: when.date, time: asked }, choices: (both.length > 1 ? both : nearestTimes(times, wanted, MAX_CHOICES)).map(slot) }) };
 }
 
 /* The appointment a reschedule or cancel is about: remembered, the only match, or a choice. */
@@ -197,13 +207,10 @@ async function availability(ctx: FlowContext): Promise<ReplyDescriptor> {
   const when = resolveDate(ctx, {}, true)!;
   if ("outside" in when) return reply(ctx, "question.which_date", { args: { date: when.outside } });
   state.entities.date = when.date;
-  const times =
-    ctx.lastRead?.tool === "check_free_times" && ctx.lastRead.date === when.date && ctx.lastRead.doctor === state.entities.doctor
-      ? ctx.lastRead.handles
-      : (await ctx.track("check_free_times", () => ctx.reader.freeSlots(doctor.id, when.date)))
-          .slice(0, MAX_SLOTS)
-          .map((t) => assignHandle(state, { type: "slot", doctorId: doctor.id, date: when.date, startTime: t }));
-  return reply(ctx, "answer.slots", { args: { doctor: state.entities.doctor, date: when.date, count: times.length }, choices: times });
+  /* Read again even if the model did: its list is cut short. */
+  const times = await ctx.track("check_free_times", () => ctx.reader.freeSlots(doctor.id, when.date));
+  const choices = nearestTimes(times, ctx.timeOptions, MAX_CHOICES).map((t) => assignHandle(state, { type: "slot", doctorId: doctor.id, date: when.date, startTime: t }));
+  return reply(ctx, "answer.slots", { args: { doctor: state.entities.doctor, date: when.date, count: times.length }, choices });
 }
 
 async function listAppointments(ctx: FlowContext): Promise<ReplyDescriptor> {

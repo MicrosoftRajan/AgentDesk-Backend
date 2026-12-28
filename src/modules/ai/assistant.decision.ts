@@ -60,6 +60,15 @@ export function matchSlot(freeTimes: readonly string[], wanted: readonly string[
   return hits.length === 1 ? hits[0]! : null;
 }
 
+/* The free times to offer: the ones nearest to what was asked, in order of the clock. Nothing asked: the first. */
+export function nearestTimes(freeTimes: readonly string[], wanted: readonly string[], max: number): string[] {
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const away = (t: string) => Math.min(...wanted.map((w) => Math.abs(minutes(t) - minutes(w))));
+  if (wanted.length === 0) return freeTimes.slice(0, max);
+  const near = new Set([...freeTimes].sort((a, b) => away(a) - away(b)).slice(0, max));
+  return freeTimes.filter((t) => near.has(t));
+}
+
 /* Where the conversation stands after a reply. */
 export function stepFor(kind: ReplyKind, choices: number): Step {
   if (kind === "draft") return "draft_ready";

@@ -3,9 +3,9 @@ run. The labels stay as they are. test/eval-extraction-run.test.ts requires thes
 so a new gap and a fixed one are both noticed.
 
 - asks:   with a perfect model reply, the contract asks although it needn't, or asks something else. Safe.
-- unsafe: when the model wrongly picks an action, the contract accepts it. Not reachable today, because
-          nothing in production uses the contract. Plan 87 fixed the ten that were listed here; a new one
-          has to be fixed before the contract is connected (Phase 2.8). */
+- unsafe: when the model wrongly picks an action, the contract accepts it. Plan 87 fixed the
+          ten that were listed here. The contract is connected for development since plan 93, so a new one
+          keeps LOCAL_DRAFTS_CAN_BE_SENT false until it is fixed. */
 export type KnownGap = { id: string; effect: "asks" | "unsafe"; what: string };
 
 const asks = (what: string, ...ids: string[]): KnownGap[] => ids.map((id) => ({ id, effect: "asks", what }));
@@ -21,4 +21,6 @@ export const KNOWN_GAPS: readonly KnownGap[] = [
   ...asks("\"needs\" and \"wants an appointment\" aren't known as a booking", "en-regression-001", "hl-mixed_language-004", "mx-mixed_language-004"),
   ...asks("a time range makes it ask for the date too", "en-multiple_candidates-004"),
   ...asks("a move without a verb and with an unclear time: asks for the action", "hi-ambiguous_time-004", "hi-multiple_candidates-004"),
+  ...asks("plan 94: \"book karo X ko\" isn't known as a way to book somebody, so X is offered to tap", "mx-mixed_language-007"),
+  ...asks("plan 92: whoever only said something isn't taken as the patient without words such as \"her visit\"", "hl-hinglish_expressions-012"),
 ];
