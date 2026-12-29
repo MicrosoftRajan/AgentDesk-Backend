@@ -147,6 +147,11 @@ const KINDS = setOf(
     "दिल हृदय त्वचा स्किन बच्चे बच्चों हड्डी हड्डियों आँख आंख आँखों आंखों दाँत दांत दाँतों दांतों कान नाक गला गले दिमाग बाल रोग विशेषज्ञ चिकित्सक सर्जन स्पेशलिस्ट डेंटिस्ट फिजिशियन",
 );
 const isKind = (word: string) => KINDS.has(word) || /(?:ologist|iatrist|iatrician|dontist|लॉजिस्ट)$/.test(word);
+/* "a cardiologist", "haddi ke doctor": only a kind, with no word that could be a name (plan 100). */
+export function isKindOfDoctor(quote: string): boolean {
+  const words = cleanText(quote).split(" ").filter((w) => w && !isTitle(w) && !COMMON_WORDS.has(w));
+  return words.length > 0 && words.every(isKind);
+}
 /* "[skin] doctor", "[haddi] ke doctor", with no title before it. "Sharma doctor" is asked about too. */
 const DOCTOR_AFTER = new RegExp(`^ (?:(?:ke|ka|ki|wale|wala|wali|के|का|की|वाले|वाला|वाली) ){0,2}${TITLE}(?= |$)`);
 

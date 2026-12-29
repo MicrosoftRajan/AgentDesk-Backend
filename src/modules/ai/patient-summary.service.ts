@@ -1,12 +1,9 @@
 /* Plan 39e: the doctor's "Ask AI" summary of one patient.
 
 Order: doctor role → per-doctor limit → care rule (404 if not this doctor's patient; no audit, no
-model) → audit row → Cohere (or 503 when no key) → check the reply → audit outcome.
-Plan 99: with AI_DOCTOR_PROVIDER=local the local model is asked instead. It never falls back to Cohere: a
-failure is the same 502.
+model) → audit row → the local model (or 503 when it is off) → audit outcome.
 Read-only: the only write is the audit row. The summary is returned, never saved. */
 import { AppError } from "../../common/http";
-import type { SummarizerError, Summarizer } from "../../services/cohere";
 import { isLlmError } from "../../services/llm/provider";
 import type { PatientsService } from "../patients/patients.service";
 import type { Caller } from "../patients/patients.types";
@@ -17,12 +14,7 @@ import { readDoctorRecord, type DoctorRecord, type DoctorRecordReads } from "./d
 import { localSections, sortNotes } from "./doctor/summary.contract";
 import {
   assembleSummary,
-  buildSummaryInput,
-  parseSummaryOutput,
   SUMMARY_NOTICE,
-  SUMMARY_SYSTEM_PROMPT,
-  summaryUserMessage,
-  withRecordItems,
   type PatientSummary,
 } from "./patient-summary";
 import type { SummaryAuditRepository } from "./summary-audit.repository";
@@ -31,14 +23,12 @@ export const SUMMARY_LIMIT = { max: 10, windowMs: 10 * 60_000 };
 
 export type PatientSummaryDeps = {
   audit: SummaryAuditRepository;
-  /* Undefined when COHERE_API_KEY isn't set: the route answers 503 and the app shows "pending". */
-  summarizer: Summarizer | undefined;
-  /* Plan 99: the local model, only with AI_DOCTOR_PROVIDER=local. Then the summarizer isn't used. */
+  /* Undefined when LOCAL_LLM_URL isn't set: the route answers 503 and the app shows "pending". */
   local?: DoctorLocal;
+  /* Plan 100: whether typed questions (doctor/question.service.ts) are open. The app shows the box only then. */
+  questions?: boolean;
   prescriptions: DoctorRecordReads["prescriptions"];
   reports: DoctorRecordReads["reports"];
-  /* The configured model, recorded in the audit row even when the key is missing. */
-  model: string;
   clock: () => Date;
   limit?: { max: number; windowMs: number };
 };
@@ -61,11 +51,6 @@ export function perDoctorLimit(limit: { max: number; windowMs: number }, clock: 
 export function createPatientSummaryService(deps: PatientSummaryDeps & { patients: PatientsService }) {
   const takeSlot = perDoctorLimit(deps.limit ?? SUMMARY_LIMIT, deps.clock, "Too many AI summaries. Try again in a few minutes.");
 
-  async function withCohere(summarizer: Summarizer, record: DoctorRecord) {
-    const { input, labels } = buildSummaryInput(record);
-    const raw = await summarizer.summarize({ system: SUMMARY_SYSTEM_PROMPT, user: summaryUserMessage(input) });
-    return withRecordItems(record, parseSummaryOutput(raw, labels, input.patient.ageYears));
-  }
   async function withLocal(local: DoctorLocal, record: DoctorRecord) {
     const lines = noteLines(record);
     return localSections(record, lines, await sortNotes(local, lines));
@@ -79,29 +64,28 @@ export function createPatientSummaryService(deps: PatientSummaryDeps & { patient
       // Throws 404 PATIENT_NOT_FOUND unless this doctor cares for the patient.
       const record = await readDoctorRecord(deps, caller, patientId);
 
-      const { local, summarizer } = deps;
-      const model = local ? `${local.provider.model} ${SUMMARY_PROMPT_VERSION}` : (summarizer?.model ?? deps.model);
+      const { local } = deps;
+      const model = local ? `${local.provider.model} ${SUMMARY_PROMPT_VERSION}` : "none";
       const auditId = await deps.audit.start({ requestedBy: caller.userId, patientId: record.patientId, model });
 
-      if (!local && !summarizer) {
+      if (!local) {
         await deps.audit.finish(auditId, "unavailable", deps.clock());
         throw new AppError(503, "AI_UNAVAILABLE", "AI summaries aren't available yet");
       }
 
       let summary: PatientSummary;
       try {
-        const sections = local ? await withLocal(local, record) : await withCohere(summarizer!, record);
+        const sections = await withLocal(local, record);
         summary = assembleSummary({ record, sections, generatedAt: deps.clock(), model });
       } catch (error) {
         await deps.audit.finish(auditId, "failed", deps.clock());
         // Only a code is logged; never the prompt, reply or patient data.
-        if (isLlmError(error)) console.error(`[ai-summary] local model failed: ${error.code}`);
-        else if ((error as SummarizerError).name !== "SummarizerError") console.error("[ai-summary] reply rejected: bad_output");
+        console.error(`[ai-summary] local model failed: ${isLlmError(error) ? error.code : "error"}`);
         throw new AppError(502, "AI_SUMMARY_FAILED", "The AI summary couldn't be created. Try again.");
       }
 
       await deps.audit.finish(auditId, "ok", deps.clock());
-      return { summary, notice: SUMMARY_NOTICE, questions: local !== undefined };
+      return { summary, notice: SUMMARY_NOTICE, questions: deps.questions === true };
     },
   };
 }

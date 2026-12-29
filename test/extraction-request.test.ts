@@ -163,13 +163,13 @@ describe("boundaries (plan 88)", () => {
   it("only these files use the local model", () => {
     const others = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !NEW.includes(f));
     assert.ok(others.length > 50);
-    const users = others.filter((f) => /local-llm-env|local\.adapter|extraction\.request|extraction\.prompt|LOCAL_LLM_/.test(code(f)));
-    assert.deepEqual(users.sort(), ["config/staff-provider-env.ts", "modules/ai/assistant.service.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/patient-turn.ts", "services/llm/select.ts"]);
-    const selecting = others.filter((f) => /create(?:Staff|Patient)Extraction|createDoctorLocal|parse(?:Staff|Patient|Doctor)?ProviderEnv/.test(code(f)));
-    assert.deepEqual(selecting.sort(), ["config/doctor-provider-env.ts", "config/patient-provider-env.ts", "config/staff-provider-env.ts", "index.ts", "services/llm/select.ts"]);
-    for (const f of ["services/llm/select.ts", "config/patient-provider-env.ts", "config/doctor-provider-env.ts", "modules/ai/doctor/ask-local.ts", "modules/ai/doctor/question.contract.ts", "modules/ai/doctor/summary.contract.ts", "modules/ai/understanding/patient-turn.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/resolve.ts", "modules/ai/understanding/answer.ts"]) assert.doesNotMatch(code(f), /cohere\.adapter|services\/cohere|drizzle|repository|writer|process\.env|console\./, f);
+    const users = others.filter((f) => /local-llm-env|local\.adapter|extraction\.request|extraction\.prompt|LOCAL_LLM_/.test(code(f).replace(/\/\*[\s\S]*?\*\//g, "")));
+    assert.deepEqual(users.sort(), ["config/ai-env.ts", "index.ts", "modules/ai/assistant.service.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/patient-turn.ts", "services/llm/select.ts"]);
+    const selecting = others.filter((f) => /create(?:Staff|Patient)Extraction|createDoctorLocal|createLocalRuntime|parseAiEnv/.test(code(f)));
+    assert.deepEqual(selecting.sort(), ["config/ai-env.ts", "index.ts", "services/llm/select.ts"]);
+    for (const f of ["services/llm/select.ts", "modules/ai/doctor/ask-local.ts", "modules/ai/doctor/question.contract.ts", "modules/ai/doctor/summary.contract.ts", "modules/ai/understanding/patient-turn.ts", "modules/ai/understanding/extraction-turn.ts", "modules/ai/understanding/resolve.ts", "modules/ai/understanding/answer.ts"]) assert.doesNotMatch(code(f), /cohere\.adapter|services\/cohere|drizzle|repository|writer|process\.env|console\./, f);
   });
-  it("the new files reach no database, route, record or Cohere client", () => {
+  it("the new files reach no database, route, or record", () => {
     for (const f of NEW) {
       const from = [...code(f).matchAll(/^(?:import|export)[^;]*from "([^"]+)"/gm)].map((m) => m[1]!);
       for (const path of from) assert.doesNotMatch(path, /cohere|drizzle|\bpg\b|db|repository|service"|writer|routes|controller|express|tools\/|resilience/, `${f}: ${path}`);

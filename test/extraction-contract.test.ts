@@ -4,7 +4,7 @@ import { describe, it, mock } from "node:test";
 import { EXTRACTION, type RawExtraction } from "../src/modules/ai/extraction/extraction.schema";
 import { checkMatches, questionFor, validateExtraction, type BookRequest, type ExtractionResult, type Issue } from "../src/modules/ai/extraction/extraction.validate";
 import { LlmError } from "../src/services/llm/provider";
-import { requestEnvelope } from "../src/services/llm/turn";
+import { askForQuotes } from "../src/modules/ai/extraction/extraction.request";
 import { FakeLlmProvider, type Step } from "./helpers/fake-llm-provider";
 
 const reply = (intent: RawExtraction["intent"], quotes: Partial<RawExtraction> = {}): RawExtraction => ({
@@ -23,16 +23,15 @@ const reply = (intent: RawExtraction["intent"], quotes: Partial<RawExtraction> =
 describe("the model's reply (plan 84)", () => {
   const json = (value: unknown): Step => ({ kind: "json", value });
   const ask = (provider: FakeLlmProvider) =>
-    requestEnvelope(provider, { system: "s", messages: [{ role: "user", content: "m" }], maxTokens: 300, temperature: 0, signal: AbortSignal.timeout(1000) }, EXTRACTION);
+    askForQuotes(provider, "m", { maxTokens: 300, temperature: 0, signal: AbortSignal.timeout(1000) }, "test");
   const good = reply("BOOK_APPOINTMENT", { doctorName: "Doctor Sharma", newDate: "kal" });
   const without = (key: keyof RawExtraction) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
 
   it("a good reply needs one call", async () => {
     const provider = new FakeLlmProvider([json(good)]);
     const out = await ask(provider);
-    assert.deepEqual(out.value, good);
+    assert.deepEqual(out.raw, good);
     assert.equal(provider.calls, 1);
-    assert.equal(out.repaired, false);
   });
 
   const bad: Array<[string, Step]> = [
@@ -48,18 +47,10 @@ describe("the model's reply (plan 84)", () => {
     ...["sql", "tool", "appointmentId", "patientId", "status", "reply"].map((key): [string, Step] => [`an extra field: ${key}`, json({ ...good, [key]: "x" })]),
   ];
   for (const [name, step] of bad) {
-    it(`${name}: one repair call, then bad_output`, async () => {
-      const errors = mock.method(console, "error", () => {});
-      try {
-        const repaired = new FakeLlmProvider([step, json(good)]);
-        assert.deepEqual((await ask(repaired)).value, good);
-        assert.equal(repaired.calls, 2);
-        const hopeless = new FakeLlmProvider([step, step, json(good)]);
-        await assert.rejects(ask(hopeless), (e: unknown) => e instanceof LlmError && e.code === "bad_output");
-        assert.equal(hopeless.calls, 2);
-      } finally {
-        errors.mock.restore();
-      }
+    it(`${name}: a failure after one call, never repaired`, async () => {
+      const provider = new FakeLlmProvider([step, json(good)]);
+      await assert.rejects(ask(provider), (e: unknown) => e instanceof LlmError && (e.code === "bad_output" || e.code === "bad_json"));
+      assert.equal(provider.calls, 1);
     });
   }
 

@@ -1,11 +1,9 @@
-/* Plans 91, 98 and 99: the only place that turns AI_STAFF_PROVIDER, AI_PATIENT_PROVIDER and AI_DOCTOR_PROVIDER
-into a provider.
-There is no fallback: when the local model fails, nothing is sent to Cohere. */
-import type { DoctorProviderEnv } from "../../config/doctor-provider-env";
-import type { PatientProviderEnv } from "../../config/patient-provider-env";
-import type { StaffProviderEnv } from "../../config/staff-provider-env";
-import { createLocalProvider } from "./local.adapter";
-import { oneAtATime } from "./one-at-a-time";
+/* Plans 91, 98, 99 and 100: the only place that turns the AI settings into providers for staff, patients and
+doctors. All of them use Qwen on this computer: one model, one queue, one circuit breaker, one health check.
+There is no other provider and no fallback: when the model fails, the request fails. */
+import type { LocalLlmEnv } from "../../config/local-llm-env";
+import { createLocalProvider, localHealth } from "./local.adapter";
+import { createModelGate, type ModelGate } from "./one-at-a-time";
 import type { LlmProvider } from "./provider";
 import { CircuitBreaker, withResilience } from "./resilience";
 
@@ -20,40 +18,69 @@ shows Confirm for any draft. While this is false, the app gets the sentence with
 Confirm button. Also a constant on purpose: lifting it needs its own plan and the owner's approval. */
 export const LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED = false as boolean;
 
+/* Plan 100: a doctor's typed questions about a patient (plan 99) were built but never validated. While this is
+false the route isn't there and the app hides the question box. The summary isn't affected. */
+export const LOCAL_DOCTOR_QUESTIONS_ENABLED = false as boolean;
+
 export type LocalExtraction = {
   provider: LlmProvider;
   breaker: Pick<CircuitBreaker, "state">;
+  /* Plan 100: the last health check. Missing (scripts and tests): not checked. */
+  healthy?: () => boolean;
   maxTokens: number;
   temperature: number;
 };
 export type StaffExtraction = LocalExtraction & { draftsCanBeSent: boolean };
 export type PatientExtraction = LocalExtraction & { draftsCanBeConfirmed: boolean };
 
-/* Undefined for Cohere: the staff assistant then works exactly as before. */
-export function createStaffExtraction(env: StaffProviderEnv, fetchImpl?: typeof fetch): StaffExtraction | undefined {
-  return env.provider === "cohere" ? undefined : { ...createLocal(env, fetchImpl), draftsCanBeSent: LOCAL_DRAFTS_CAN_BE_SENT };
-}
+type Shared = { gate: ModelGate; breaker: CircuitBreaker; healthy?: () => boolean };
 
-/* The same for patients. */
-export function createPatientExtraction(env: PatientProviderEnv, fetchImpl?: typeof fetch): PatientExtraction | undefined {
-  return env.provider === "cohere" ? undefined : { ...createLocal(env, fetchImpl), draftsCanBeConfirmed: LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED };
-}
+/* `shared` comes from the runtime below; a script that uses one of the three alone leaves it out. */
+export const createStaffExtraction = (env: LocalLlmEnv, fetchImpl?: typeof fetch, shared?: Shared): StaffExtraction => ({ ...createLocal(env, "clinic", fetchImpl, shared), draftsCanBeSent: LOCAL_DRAFTS_CAN_BE_SENT });
+export const createPatientExtraction = (env: LocalLlmEnv, fetchImpl?: typeof fetch, shared?: Shared): PatientExtraction => ({ ...createLocal(env, "patient", fetchImpl, shared), draftsCanBeConfirmed: LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED });
+/* The doctor's Ask AI has no drafts and so no lock: it can only show lines of the record. */
+export const createDoctorLocal = (env: LocalLlmEnv, fetchImpl?: typeof fetch, shared?: Shared): LocalExtraction => createLocal(env, "clinic", fetchImpl, shared);
 
-/* And for the doctor's Ask AI, which has no drafts and so no lock: it can only show lines of the record. */
-export function createDoctorLocal(env: DoctorProviderEnv, fetchImpl?: typeof fetch): LocalExtraction | undefined {
-  return env.provider === "cohere" ? undefined : createLocal(env, fetchImpl);
-}
-
-function createLocal(env: Extract<StaffProviderEnv, { provider: "local" }>, fetchImpl?: typeof fetch): LocalExtraction {
-  const { maxTokens, temperature, ...settings } = env.local;
-  const breaker = new CircuitBreaker();
+function createLocal(env: LocalLlmEnv, priority: "clinic" | "patient", fetchImpl?: typeof fetch, shared: Shared = { gate: createModelGate(), breaker: new CircuitBreaker() }): LocalExtraction {
+  const { maxTokens, temperature, ...settings } = env;
+  const { breaker, healthy } = shared;
   /* One call per message: a second one would only double the load on a slow or busy model. */
-  const provider = withResilience(oneAtATime(createLocalProvider(settings, fetchImpl)), { breaker, retry: false });
-  return { provider, breaker, maxTokens, temperature };
+  const provider = withResilience(shared.gate.model(createLocalProvider(settings, fetchImpl), priority), { breaker, retry: false });
+  return { provider, breaker, ...(healthy ? { healthy } : {}), maxTokens, temperature };
 }
 
-/* For the start-up log: features and provider names, no setting's value. */
-export const describeProviders = (staff: StaffProviderEnv, cohere: boolean, patients: PatientProviderEnv = { provider: "cohere" }, doctors: DoctorProviderEnv = { provider: "cohere" }): string => {
-  const off = cohere ? "cohere" : "off";
-  return `[ai] staff assistant: ${staff.provider === "local" ? "local (development only, drafts can't be sent)" : off}; patient assistant: ${patients.provider === "local" ? "local (development only, drafts can't be confirmed)" : off}; doctor summary: ${doctors.provider === "local" ? "local (development only)" : off}`;
+export type HealthMonitor = { start(): void; stop(): void; healthy(): boolean };
+export type LocalRuntime = {
+  staff: StaffExtraction;
+  patients: PatientExtraction;
+  doctors: LocalExtraction;
+  /* Speech-to-text goes through it too, so the two models take turns. */
+  gate: ModelGate;
+  start(): void;
+  /* Shutdown: answers whoever waits, then lets the running request finish or cancels it. */
+  drain(): Promise<void>;
 };
+
+export function createLocalRuntime(env: LocalLlmEnv, options: { monitor: (target: { health: () => Promise<boolean> }) => HealthMonitor; fetchImpl?: typeof fetch; graceMs?: number }): LocalRuntime {
+  const { fetchImpl } = options;
+  const gate = createModelGate();
+  const monitor = options.monitor({ health: () => localHealth(env.baseUrl, fetchImpl, env.fromDocker) });
+  const shared: Shared = { gate, breaker: new CircuitBreaker(), healthy: () => monitor.healthy() };
+  return {
+    staff: createStaffExtraction(env, fetchImpl, shared),
+    patients: createPatientExtraction(env, fetchImpl, shared),
+    doctors: createDoctorLocal(env, fetchImpl, shared),
+    gate,
+    start: () => monitor.start(),
+    drain: async () => {
+      monitor.stop();
+      await gate.close(options.graceMs);
+    },
+  };
+}
+
+/* For the start-up log. No setting's value. */
+export const describeAi = (on: boolean, realData = false): string =>
+  !on
+    ? "[ai] off: LOCAL_LLM_URL isn't set"
+    : `[ai] local model on, ${realData ? "REAL DATA allowed (LOCAL_LLM_REAL_DATA), patients' assistant off" : "development only"}: drafts can't be sent or confirmed`;

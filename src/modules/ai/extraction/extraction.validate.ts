@@ -14,7 +14,7 @@ import { AM_WORDS, findDates, findTimes, nfc, parseDate, parseTime, PM_WORDS, ti
 import type { ReplyTemplateKey } from "../reply-descriptor";
 import { correctedSpans, settle as settled } from "./extraction.correct";
 import { checkName, cleanText, findQuote, overlaps, type Evidence, type NameField } from "./extraction.evidence";
-import { asksForMany, asksForOther, asMove, readAction, type Action } from "./extraction.intent";
+import { asksForMany, asksForOther, asksWho, asMove, readAction, type Action } from "./extraction.intent";
 import type { RawExtraction } from "./extraction.schema";
 
 export type DateField = { date: string; evidence: Evidence };
@@ -160,13 +160,17 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
 
   const plain = cleanText(transcript);
   const askIntent = (reason: Reason): ExtractionResult => ({ outcome: "clarify", request: null, issues: [{ field: "intent", reason }], dropped: [] });
-  if (raw.intent === "UNCLEAR") return askIntent("missing");
   if (asksForMany(plain) || asksForOther(plain)) return { outcome: "unsupported" };
   /* What was meant, without a corrected day or time. Names and quotes are still checked in the full text. */
   const meant = settled(plain);
   const action = readAction(meant);
-  if ("problem" in action) return askIntent(action.problem);
-  if (action.asked !== raw.intent) return askIntent("conflict");
+  /* Plan 100: "cancel the visit of Rahul or Rohan" is often UNCLEAR to the model, although only the person is.
+  When the words name one action and the person really is what's missing, the question is about the person. If the
+  person is known, something else is unclear and the whole message is asked again. */
+  const unclear = raw.intent === "UNCLEAR";
+  if ("problem" in action) return askIntent(unclear ? "missing" : action.problem);
+  if (!unclear && action.asked !== raw.intent) return askIntent("conflict");
+  const asked: Action = action.asked;
 
   const issues: Issue[] = [];
   const dropped: Issue[] = [];
@@ -185,11 +189,16 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
     return undefined;
   };
   let patient = name("patient", raw.patientName, true);
-  let doctor = name("doctor", raw.doctorName, raw.intent === "BOOK_APPOINTMENT");
+  let doctor = name("doctor", raw.doctorName, asked === "BOOK_APPOINTMENT");
   if (patient && doctor && overlaps(patient.evidence, doctor.evidence)) {
     issues.push({ field: "patient", reason: "ambiguous" }, { field: "doctor", reason: "ambiguous" });
     patient = doctor = undefined;
   }
+  if (asksWho(plain)) {
+    if (!issues.some((i) => i.field === "patient")) issues.push({ field: "patient", reason: "ambiguous" });
+    patient = undefined;
+  }
+  if (unclear && patient) return askIntent("missing");
   const people = { ...(patient ? { patient } : {}), ...(doctor ? { doctor } : {}) };
 
   /* When */
@@ -213,17 +222,20 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
   const put = <K extends string, V>(key: K, value: V | undefined) => (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 
   let request: AppointmentRequest;
-  if (raw.intent === "RESCHEDULE_APPOINTMENT") {
+  if (asked === "RESCHEDULE_APPOINTMENT") {
     const move = readMove(asMove(meant), today);
     const [fromDate, toDate] = [dateValue(move.original.date), dateValue(move.target.date)];
     const [fromTime, toTime] = [timeOptions(move.original.time), timeOptions(move.target.time)];
     /* Dates or times in the message that got neither role. */
     const spare = (mentions: Mention[], ...placed: string[][]) => mentions.some((m) => !placed.some((v) => fits(m, v)));
+    /* "Move it to Wednesday": the model sometimes gives the one day for both sides. The server's reading says
+    which side it is, so the copy on the other side is no doubt about it. */
+    const original = (quote: string | null, other: string | null, value: string[]) => (value.length === 0 && quote !== null && other !== null && cleanText(quote) === cleanText(other) ? null : quote);
     request = {
-      intent: raw.intent,
+      intent: asked,
       ...people,
-      ...put("originalDate", asDate(settle("originalDate", false, decide(plain, dates, fromDate, false, [raw.originalDate], "first")))),
-      ...put("originalTime", asTime("originalTime", settle("originalTime", false, decide(plain, times, fromTime, false, [raw.originalTime], "first")))),
+      ...put("originalDate", asDate(settle("originalDate", false, decide(plain, dates, fromDate, false, [original(raw.originalDate, raw.newDate, fromDate)], "first")))),
+      ...put("originalTime", asTime("originalTime", settle("originalTime", false, decide(plain, times, fromTime, false, [original(raw.originalTime, raw.newTime, fromTime)], "first")))),
       ...put("newDate", asDate(settle("newDate", true, decide(plain, dates, toDate, spare(dates, fromDate), [raw.newDate], "last")))),
       ...put("newTime", asTime("newTime", settle("newTime", true, decide(plain, times, toTime, spare(times, fromTime), [raw.newTime], "last")))),
     };
@@ -233,9 +245,9 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
     const whole = (mentions: Mention[], value: string[]) => (distinct(mentions) === 1 && mentions[0]!.readable ? value : []);
     const date = decide(plain, dates, whole(dates, dateValue(parseDate(meant, today))), dates.length > 0, [raw.newDate, raw.originalDate], "first");
     const time = decide(plain, times, whole(times, timeOptions(parseTime(meant))), times.length > 0, [raw.newTime, raw.originalTime], "first");
-    if (raw.intent === "BOOK_APPOINTMENT") {
+    if (asked === "BOOK_APPOINTMENT") {
       request = {
-        intent: raw.intent,
+        intent: asked,
         ...people,
         ...put("specialization", name("specialization", raw.specialization, false)),
         ...put("date", asDate(settle("date", true, date))),
@@ -243,7 +255,7 @@ export function validateExtraction(raw: RawExtraction, transcript: string, today
       };
     } else {
       request = {
-        intent: raw.intent,
+        intent: asked,
         ...people,
         ...put("originalDate", asDate(settle("originalDate", false, date))),
         ...put("originalTime", asTime("originalTime", settle("originalTime", false, time))),

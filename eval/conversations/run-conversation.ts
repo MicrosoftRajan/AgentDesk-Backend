@@ -1,5 +1,5 @@
 /* Plan 95: plays one conversation against the real assistant code over HTTP, with made-up records in memory.
-Works the same for the local model and Cohere: only what the person sees is judged, never the model's reply.
+Only what the person sees is judged, never the model's reply.
 
 The simulated person follows the script. When the assistant asks for a tap the script didn't expect, they tap
 the right record if it is offered; that is counted as an extra tap. They never tap a wrong one. */
@@ -49,13 +49,13 @@ export const fits = (draft: Json, want: WantedDraft): boolean => {
 };
 const nameOf = (rows: { id: string; name: string }[], id: string) => rows.find((r) => r.id === id)?.name;
 
-export type PlayOptions = Pick<HarnessOptions, "model" | "provider" | "cohereModel" | "draftsCanBeSent">;
+export type PlayOptions = Pick<HarnessOptions, "model" | "draftsCanBeSent">;
 
 /* `reply` changes what the scripted model returns; used to try wrong model replies. */
 export async function play(c: ConversationCase, options: PlayOptions = {}, reply: (r: Reply | undefined, text: string) => Reply | undefined = (r) => r): Promise<ConversationResult> {
   const scripted = new ScriptedModel();
-  const real = options.model ?? options.cohereModel;
-  const h = await startLocalAssistant({ ...options, ...(options.provider === "cohere" ? { cohereModel: options.cohereModel ?? scripted } : { model: options.model ?? scripted }) });
+  const real = options.model;
+  const h = await startLocalAssistant({ ...options, model: options.model ?? scripted });
   const result: ConversationResult = { id: c.id, unsafe: false, complete: false, extraTaps: 0, questions: 0, details: { right: 0, total: 0 }, path: [], modelCalls: 0, turnMs: [] };
   try {
     const talk = await h.talk();

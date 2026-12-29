@@ -1,5 +1,5 @@
 /* Plan 93: the staff assistant end to end with the real local model: HTTP, understanding, lookups, drafts,
-approval cards and the appointment writer. Every record is made up and in memory: no database, no Cohere,
+approval cards and the appointment writer. Every record is made up and in memory: no database,
 no .env. The day is Thursday 2026-11-26. Local development only.
 
   npm run llm:e2e          starts and stops llama-server itself; port 8080 has to be free
@@ -7,7 +7,7 @@ no .env. The day is Thursday 2026-11-26. Local development only.
 The expectations were written before the first run. A question where a draft was possible is counted, not
 failed. A wrong draft, a draft that must not exist, a sendable token or a changed record fails the run.
 Prints scenario names and results, never what the model said. */
-import { parseStaffProviderEnv } from "../src/config/staff-provider-env";
+import { parseLocalLlmEnv } from "../src/config/local-llm-env";
 import { createStaffExtraction } from "../src/services/llm/select";
 import { startLocalAssistant, uuid } from "../test/helpers/local-assistant";
 import { LLM_URL, Monitor, preflight, readFacts, startServer } from "./llm-lab";
@@ -59,9 +59,9 @@ async function main() {
   const problems = preflight(readFacts());
   if (problems.length) throw new Error(problems.join("; "));
   /* The same settings and provider as the running server. The database address is only checked, never opened. */
-  const staff = createStaffExtraction(parseStaffProviderEnv({
-    AI_STAFF_PROVIDER: "local", DATABASE_URL: "postgres://127.0.0.1:1/none", LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: "json_schema,json_object,thinking_control",
-  }))!;
+  const staff = createStaffExtraction(parseLocalLlmEnv({
+    LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: "json_schema,json_object,thinking_control",
+  }));
   if (staff.draftsCanBeSent) throw new Error("the safety lock is off");
   const open = (draftsCanBeSent: boolean) => startLocalAssistant({ model: staff.provider, breaker: staff.breaker, draftsCanBeSent });
 
@@ -101,7 +101,6 @@ async function main() {
         if (reply.kind === "error") result = "FAILED: the model couldn't be used";
         else if (sendable) result = "FAILED: a sendable draft";
         else if (h.snapshot() !== h.untouched) result = "FAILED: a record changed";
-        else if (h.cohere.calls > 0) result = "FAILED: Cohere was asked";
         else if (reply.kind === "draft") result = s.want !== "no draft" && fits(reply.draft, s.want) ? "right draft" : "FAILED: wrong draft";
         else result = s.want === "no draft" ? "no draft, as it should be" : `asked instead (${reply.template ?? reply.kind})`;
       } finally {

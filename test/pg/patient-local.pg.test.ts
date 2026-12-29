@@ -29,7 +29,6 @@ const b: Caller = { userId: IDS.users.patientB, role: "patient" };
 describe("patient assistant on the local model, on PostgreSQL (plan 98)", { skip: URL_ ? false : "set TEST_DATABASE_URL to a local throwaway server" }, () => {
   let pg: TestDatabase;
   let model: FakeLlmProvider;
-  let cohere: FakeLlmProvider;
 
   function build(confirm: boolean) {
     const db = pg.db as never;
@@ -40,9 +39,8 @@ describe("patient assistant on the local model, on PostgreSQL (plan 98)", { skip
       appointments: createAppointmentsService({ repo: createDrizzleAppointmentsRepository(db), clock, timeZone: TZ }),
     };
     model = new FakeLlmProvider();
-    cohere = new FakeLlmProvider();
     const assistant = createAssistantService({
-      conversations: createDrizzleConversationsRepository(db), provider: cohere, patientExtraction: { provider: model, breaker: { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeConfirmed: confirm },
+      conversations: createDrizzleConversationsRepository(db), patientExtraction: { provider: model, breaker: { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeConfirmed: confirm },
       readerFor: (caller) => createServiceClinicReader({ caller, ...services, clock, timeZone: TZ }),
       draftKey: draftTokenKey(new TextEncoder().encode("test-secret-that-is-long-enough-0123456789")), clock, timeZone: TZ, schemaReady: () => true, patientSurface: () => true, limit: { max: 1000, windowMs: 1 }, log: () => {},
     });
@@ -71,7 +69,6 @@ describe("patient assistant on the local model, on PostgreSQL (plan 98)", { skip
     assert.equal((await s.say(a, "Which doctors do you have?", { intent: "FIND_DOCTOR" })).reply.choices!.length, 2);
     const free = (await s.say(a, "Is Dr Rao free tomorrow?", { intent: "CHECK_AVAILABILITY", doctorName: "Dr Rao", newDate: "tomorrow" })).reply;
     assert.doesNotMatch(JSON.stringify(free.choices), /"10:00"|"10:30"/);
-    assert.equal(cohere.calls, 0);
   });
 
   it("whatever a wrong model says about B, A gets nothing of B's, and nothing changes", async () => {

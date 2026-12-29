@@ -10,7 +10,7 @@ import { parseDate, parseTime, timeOptions } from "../../src/modules/ai/assistan
 import { checkName, cleanText, findQuote } from "../../src/modules/ai/extraction/extraction.evidence";
 import { extractionSchema, type RawExtraction } from "../../src/modules/ai/extraction/extraction.schema";
 import { validateExtraction, type Field } from "../../src/modules/ai/extraction/extraction.validate";
-import { canonicalSpecialization } from "../fixtures";
+import { canonicalSpecialization } from "../specializations";
 import { FIELDS, isDate, isTime, type ExpectedField, type ExtractionCase, type FieldKey, type Outcome } from "./case.schema";
 import type { Reply } from "./sources";
 

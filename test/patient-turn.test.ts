@@ -18,7 +18,6 @@ let h: Awaited<ReturnType<typeof startLocalAssistant>>;
 const start = async (steps: Step[] = [], options: HarnessOptions = {}) => (h = await startLocalAssistant({ patients: { confirm: false }, steps, ...options }));
 afterEach(async () => {
   /* Whatever a test did: nothing went to Cohere, nobody was searched for, and no word of a message was logged. */
-  assert.equal(h?.cohere.calls ?? 0, 0);
   for (const reader of Object.values(h?.own ?? {})) assert.ok(!reader.calls.includes("searchPatients"));
   assert.doesNotMatch(h?.logs.join("\n") ?? "", /rohan|kavya|rao|kumar|monday|chest|sunita/i);
   await h?.close();
@@ -175,23 +174,20 @@ describe("ordinary requests, said the way people say them", () => {
 });
 
 describe("the patients' lock", () => {
-  it("the app gets the sentence without the draft, also when it asks again, sends twice, or the server is back on Cohere", async () => {
+  it("the app gets the sentence without the draft, also when it asks again, or sends twice", async () => {
     await start([book()]);
     const c = await h.call("patient2", "POST", "/conversations", { surface: "patient" });
     const id = c.json.data.id as string;
     const body = { clientMessageId: randomUUID(), version: 0, text: BOOK };
     const first = await h.call("patient2", "POST", `/conversations/${id}/messages`, body);
     const again = await h.call("patient2", "POST", `/conversations/${id}/messages`, body);
-    const seen = async () => (await h.call("patient2", "GET", `/conversations/${id}`)).json.data;
-    const local = await seen();
-    h.switchToCohere();
-    const cohere = await seen();
-    for (const reply of [first.json.data.reply, again.json.data.reply, local.reply, cohere.reply] as Json[]) {
+    const seen = (await h.call("patient2", "GET", `/conversations/${id}`)).json.data;
+    for (const reply of [first.json.data.reply, again.json.data.reply, seen.reply] as Json[]) {
       assert.equal(reply.kind, "draft");
       assert.match(reply.message, /Anita Rao/);
       assert.ok(!("draft" in reply), JSON.stringify(reply));
     }
-    assert.equal(cohere.step, "idle");
+    assert.equal(seen.step, "idle");
     const record = await saved("patient2", id);
     assert.deepEqual([record.state.draft, record.state.entities], [undefined, {}]);
     assert.equal(h.model.calls, 1);
@@ -322,11 +318,11 @@ describe("when the local model fails", () => {
     assert.equal((await h.call("patient", "POST", "/conversations", { surface: "patient" })).json.error.code, "AI_UNAVAILABLE");
     assert.equal((await h.call("patient", "GET", "/status")).json.data.patient, false);
   });
-  it("a half-finished request isn't finished by the other model", async () => {
+  it("a request the removed hosted model left half-finished isn't finished", async () => {
     await start([cancel()]);
     const t = await h.talk("patient");
     const which = await t.say("Cancel my appointment");
-    h.switchToCohere();
+    h.asOldRow(t.id);
     const reply = await t.tap(which, "Kumar");
     assert.deepEqual([reply.kind, "choices" in reply], ["question", false]);
     assert.equal((await saved("patient", t.id)).intent, null);

@@ -10,7 +10,6 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { AppError } from "../../src/common/http";
 import { createDrizzleActionsRepository } from "../../src/modules/ai/actions.repository";
 import { createActionsService } from "../../src/modules/ai/actions.service";
-import type { Envelope } from "../../src/modules/ai/assistant.envelope";
 import { draftTokenKey, issueDraftToken } from "../../src/modules/ai/assistant.draft-token";
 import { createAssistantService, type Caller } from "../../src/modules/ai/assistant.service";
 import { createDrizzleConversationsRepository } from "../../src/modules/ai/conversations.repository";
@@ -22,6 +21,7 @@ import { createDoctorsService } from "../../src/modules/doctors/doctors.service"
 import { createDrizzlePatientsRepository } from "../../src/modules/patients/patients.repository";
 import { createPatientsService } from "../../src/modules/patients/patients.service";
 import { FakeLlmProvider, type Step } from "../helpers/fake-llm-provider";
+import { asLocal, says } from "../helpers/local-assistant";
 import { createTestDatabase, IDS, RESET_VISITS, testDatabaseUrl, type TestDatabase } from "./harness";
 
 const URL_ = testDatabaseUrl();
@@ -37,18 +37,11 @@ const caller = {
   reception: { userId: IDS.users.reception, role: "receptionist" },
 } satisfies Record<string, Caller>;
 
-const env = (next: Envelope["next"], intent: Envelope["intent"]): Step => ({ kind: "json", value: { intent, language: "en", entities: {}, next } });
 /* Rao works 09:00–13:00; A has 10:00 and B 10:30 tomorrow, so "11" can only be 11:00. */
 const SCRIPTS = {
-  book: { text: "book Dr Rao tomorrow at 11", steps: (): Step[] => [env({ type: "tool", name: "search_doctors", args: { name: "Rao" } }, "BOOK_APPOINTMENT"), env({ type: "answer" }, "BOOK_APPOINTMENT")] },
-  reschedule: {
-    text: "move my appointment to tomorrow at 11",
-    steps: (): Step[] => [env({ type: "tool", name: "list_appointments", args: { upcomingOnly: true } }, "RESCHEDULE_APPOINTMENT"), env({ type: "answer" }, "RESCHEDULE_APPOINTMENT")],
-  },
-  cancel: {
-    text: "cancel my appointment tomorrow",
-    steps: (): Step[] => [env({ type: "tool", name: "list_appointments", args: { upcomingOnly: true } }, "CANCEL_APPOINTMENT"), env({ type: "answer" }, "CANCEL_APPOINTMENT")],
-  },
+  book: { text: "book Dr Rao tomorrow at 11", step: says({ intent: "BOOK_APPOINTMENT", doctorName: "Dr Rao", newDate: "tomorrow", newTime: "11" }) },
+  reschedule: { text: "move my appointment to tomorrow at 11", step: says({ intent: "RESCHEDULE_APPOINTMENT", newDate: "tomorrow", newTime: "11" }) },
+  cancel: { text: "cancel my appointment tomorrow", step: says({ intent: "CANCEL_APPOINTMENT", originalDate: "tomorrow" }) },
 };
 
 describe("patient assistant on PostgreSQL (plan 70g step 1)", { skip: URL_ ? false : "set TEST_DATABASE_URL to a local throwaway server" }, () => {
@@ -72,7 +65,7 @@ describe("patient assistant on PostgreSQL (plan 70g step 1)", { skip: URL_ ? fal
       provider,
       conversations,
       appointments: services.appointments,
-      assistant: createAssistantService({ ...common, provider, patientSurface: () => true, log: () => {} }),
+      assistant: createAssistantService({ ...common, patientExtraction: { ...asLocal(provider), draftsCanBeConfirmed: true }, patientSurface: () => true, log: () => {} }),
       actions: createActionsService({ ...common, actions: createDrizzleActionsRepository(db), appointmentsRepo }),
     };
   }
@@ -80,7 +73,7 @@ describe("patient assistant on PostgreSQL (plan 70g step 1)", { skip: URL_ ? fal
   const q = async (text: string) => (await pg.admin(text)).rows;
 
   async function draft(who: Caller, kind: keyof typeof SCRIPTS) {
-    s.provider.push(...SCRIPTS[kind].steps());
+    s.provider.push(SCRIPTS[kind].step);
     const c = await s.assistant.createConversation(who, { surface: "patient" });
     const r = await s.assistant.sendMessage(who, c.id, { clientMessageId: randomUUID(), version: c.version, text: SCRIPTS[kind].text });
     assert.equal(r.reply.kind, "draft", JSON.stringify(r.reply));
@@ -165,7 +158,7 @@ describe("patient assistant on PostgreSQL (plan 70g step 1)", { skip: URL_ ? fal
       const c = await s.assistant.createConversation(who, { surface: "patient" });
       return (await s.assistant.sendMessage(who, c.id, { clientMessageId: randomUUID(), version: c.version, text })).reply;
     };
-    const skips = (intent: Envelope["intent"]) => [env({ type: "answer" }, intent)];
+    const skips = (intent: "CANCEL_APPOINTMENT" | "LIST_APPOINTMENTS") => [says({ intent })];
 
     for (const [who, visit] of [[caller.a, IDS.visits.a], [caller.b, IDS.visits.b]] as const) {
       assert.equal((await say(who, "Cancel my appointment", skips("CANCEL_APPOINTMENT"))).draft?.appointmentId, visit);

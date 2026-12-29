@@ -2,7 +2,7 @@
 English, Hindi, Hinglish and mixed script, each with sentences that have to stay accepted. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { SPECIALIZATION_SYNONYMS } from "../eval/fixtures";
+import { SPECIALIZATION_SYNONYMS } from "../eval/specializations";
 import { matchesSpecialization } from "../src/modules/ai/tools/registry";
 import { checkName, cleanText } from "../src/modules/ai/extraction/extraction.evidence";
 import { validateExtraction } from "../src/modules/ai/extraction/extraction.validate";

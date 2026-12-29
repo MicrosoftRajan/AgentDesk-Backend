@@ -22,7 +22,7 @@ const MSG1 = "11111111-1111-4111-8111-111111111111";
 const MSG2 = "22222222-2222-4222-8222-222222222222";
 
 const QUESTION: ReplyDescriptor = { v: 1, kind: "question", template: "question.which_doctor", language: "hinglish", choices: ["D1", "D2"] };
-const METRICS: RequestMetricsValue = { outcome: "question", provider: "cohere", model: "command-a", rounds: 1, tools: [{ name: "search_doctors", ok: true, ms: 40 }], inputTokens: 900, outputTokens: 60, latencyMs: 1200, retries: 0 };
+const METRICS: RequestMetricsValue = { outcome: "question", provider: "local", model: "qwen3-4b", rounds: 1, tools: [{ name: "search_doctors", ok: true, ms: 40 }], inputTokens: 900, outputTokens: 60, latencyMs: 1200, retries: 0 };
 
 export function conversationContract(setup: () => Promise<ContractEnv>) {
   const fresh = async () => {

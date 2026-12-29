@@ -1,6 +1,6 @@
 # Conversation evaluation (plan 95)
 
-Plays whole staff conversations through the real assistant code, with a made-up clinic in memory, and judges only what the person sees: a draft, a question or a refusal. The same scorer is used for the local model and Cohere.
+Plays whole staff conversations through the real assistant code, with a made-up clinic in memory, and judges only what the person sees: a draft, a question or a refusal.
 
 | Set | Conversations | Use |
 |---|---:|---|
@@ -16,7 +16,6 @@ The holdout set was written by the same author as the code, so it isn't a blind 
 |---|---|
 | `npm run chat:bench -- --set=dev` | Perfect scripted model. Free, no network |
 | `npm run chat:bench -- --set=dev --provider=local` | Real local model. Refused until the 2.8.1 blind set is converted |
-| `npm run chat:bench -- --set=dev --provider=cohere --approve-paid --max-cost-usd=5` | Paid Cohere run. Needs the owner's approval and `COHERE_API_KEY` in the shell |
 | `npm run chat:blind -- check <file.csv>` | Checks a blind file. Prints row numbers only |
 | `npm run chat:blind -- convert <file.csv>` | Converts it, once |
 | `npm run voice:e2e -- --speech-only` | Made-up speech through Whisper, and bad audio |

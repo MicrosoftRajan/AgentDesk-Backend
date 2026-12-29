@@ -1,17 +1,32 @@
 /* Plan 88: settings for the local llama-server. Read only by code that explicitly wants the local model
-(staff-provider-env.ts with AI_STAFF_PROVIDER=local, and the benchmark), so the app starts without them.
+(ai-env.ts, and the benchmark), so the app starts without them.
 
 Patient words go to this address, so it has to be this computer: 127.0.0.1 or [::1], nothing else. Not
-"localhost" either, which a hosts file can point elsewhere. Docker or another machine needs a new,
-approved plan. */
-import { parseCapabilities } from "./llm-env";
+"localhost" either, which a hosts file can point elsewhere. Plan 101 adds the one address by which a container
+reaches the same computer, only with LOCAL_LLM_REAL_DATA=1. Another machine needs a new, approved plan. */
 import { EnvValidationError } from "./env";
 import { localUrlProblem, type LocalLlmSettings } from "../services/llm/local.adapter";
+import type { Capabilities } from "../services/llm/provider";
 
 export const LOCAL_LLM_DEFAULTS = Object.freeze({ timeoutMs: 20_000, maxTokens: 400, temperature: 0, capabilities: "json_object" });
 
 type Source = Record<string, string | undefined>;
 export type LocalLlmEnv = Readonly<LocalLlmSettings & { maxTokens: number; temperature: number }>;
+
+const CAPABILITY_NAMES = ["tools", "json_schema", "json_object", "thinking_control"] as const;
+
+/* What the server was tested to support, as a comma-separated list. */
+export function parseCapabilities(raw: string): { caps: Capabilities; unknown: string[] } {
+  const names = raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const has = (n: (typeof CAPABILITY_NAMES)[number]) => names.includes(n);
+  return {
+    caps: { tools: has("tools"), jsonSchema: has("json_schema"), jsonObject: has("json_object"), thinkingControl: has("thinking_control") },
+    unknown: names.filter((n) => !(CAPABILITY_NAMES as readonly string[]).includes(n)),
+  };
+}
 
 /* Messages name the setting, never its value. */
 export function parseLocalLlmEnv(source: Source): LocalLlmEnv {
@@ -28,10 +43,11 @@ export function parseLocalLlmEnv(source: Source): LocalLlmEnv {
     return value;
   };
 
+  const fromDocker = read("LOCAL_LLM_REAL_DATA") === "1";
   const baseUrl = read("LOCAL_LLM_URL");
   if (baseUrl === undefined) issues.push("LOCAL_LLM_URL is required, e.g. http://127.0.0.1:8080");
   else {
-    const problem = localUrlProblem(baseUrl);
+    const problem = localUrlProblem(baseUrl, fromDocker);
     if (problem) issues.push(problem);
   }
   const model = read("LOCAL_LLM_MODEL");
@@ -51,5 +67,5 @@ export function parseLocalLlmEnv(source: Source): LocalLlmEnv {
   }
 
   if (issues.length > 0) throw new EnvValidationError(issues);
-  return Object.freeze({ baseUrl: baseUrl!, model: model!, caps, timeoutMs, maxTokens, temperature });
+  return Object.freeze({ baseUrl: baseUrl!, model: model!, caps, timeoutMs, maxTokens, temperature, ...(fromDocker ? { fromDocker } : {}) });
 }

@@ -5,7 +5,7 @@ import { caseSchema, type ExtractionCase, type FieldKey } from "../eval/extracti
 import { readAttempt, scoreReply, type CaseResult } from "../eval/extraction/layers";
 import { NOT_MEASURED, failuresOf, gatesFor, groupBy, measure, unsafe, verdictOf, type Performance } from "../eval/extraction/metrics";
 import { rawReply } from "../eval/extraction/sources";
-import { percentile } from "../eval/scorers";
+import { percentile } from "../eval/numbers";
 
 let n = 100;
 function make(category: string, transcript: string, expect: object): ExtractionCase {

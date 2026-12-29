@@ -4,7 +4,7 @@ stays under "Medical history". Visits, prescriptions, files and gaps come from t
 
 Only the notes are sent. Without notes there is nothing to sort, and the model isn't asked. */
 import { z } from "zod";
-import type { CheckedSections, SummaryItem, SummarySection } from "../patient-summary";
+import type { SummaryItem, SummarySection } from "../patient-summary";
 import { askLocal, type DoctorLocal } from "./ask-local";
 import { forModel, LINE_BUDGET, noteLines, withinBudget, type Budget, type Line } from "./lines";
 import { SUMMARY_PROMPT } from "./prompts";
@@ -28,7 +28,7 @@ export async function sortNotes(local: DoctorLocal, lines: readonly Line[], budg
   return { observations: new Set(reply.observations.map((l) => l.trim().toUpperCase()).filter((l) => known.has(l))), unsorted: rest.length };
 }
 
-export function localSections(record: DoctorRecord, lines: readonly Line[], sorted: Sorted): CheckedSections["sections"] {
+export function localSections(record: DoctorRecord, lines: readonly Line[], sorted: Sorted): Record<SummarySection, SummaryItem[]> {
   const pick = (observation: boolean): SummaryItem[] => lines.filter((l) => sorted.observations.has(l.label) === observation).map((l) => l.item);
   const sections: Record<SummarySection, SummaryItem[]> = {
     medicalHistory: pick(false),

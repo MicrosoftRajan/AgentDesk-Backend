@@ -1,5 +1,5 @@
 /* Plan 89: a short check of the real local model, through the real adapter and the extraction contract.
-Not a benchmark (that is llm-bench.ts, plan 90), and not part of the running server: no database, no action, no Cohere.
+Not a benchmark (that is llm-bench.ts, plan 90), and not part of the running server: no database, no action.
 
 Start the server first (AgentDesk-AI/server/start-llama-server.sh), then:
 

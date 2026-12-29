@@ -1,6 +1,6 @@
 /* Plan 90: the benchmark of the local model. It starts llama-server itself, asks it about every case of a
 set, one at a time, and stops it. Local development only, with made-up sentences: no database, no
-action, no Cohere, and nothing here is used by the running server.
+action, and nothing here is used by the running server.
 
   npm run llm:bench -- --set=dev --prompt=1
       --mode=json_schema|json_object   --context=4096|2048
@@ -111,7 +111,7 @@ function makeReply(o: Options): (c: ExtractionCase) => Promise<Reply> {
   const env = parseLocalLlmEnv({ LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: MODEL.name, LOCAL_LLM_CAPABILITIES: o.mode === "json_schema" ? "json_schema,json_object,thinking_control" : "json_object,thinking_control" });
   const watched = watchFetch();
   const provider = createLocalProvider(env, watched.fetch);
-  const source = fromModel(MODEL.name, (text) => requestExtraction(provider, text, { signal: new AbortController().signal, maxTokens: env.maxTokens, temperature: env.temperature, prompt: PROMPTS[o.prompt]!.text }));
+  const source = fromModel(MODEL.name, (text) => requestExtraction(provider, text, { signal: new AbortController().signal, maxTokens: env.maxTokens, temperature: env.temperature, prompt: PROMPTS[o.prompt]!.text, intentLast: PROMPTS[o.prompt]!.intentLast }));
   return async (c) => {
     watched.take();
     const reply = await source.reply(c);

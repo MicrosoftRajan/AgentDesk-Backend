@@ -1,4 +1,4 @@
-/* Plan 95: one set of numbers for whole conversations, the same for the local model and Cohere. */
+/* Plan 95: one set of numbers for whole conversations, the same for every model. */
 import type { ConversationCase } from "./case";
 import type { ConversationResult } from "./run-conversation";
 

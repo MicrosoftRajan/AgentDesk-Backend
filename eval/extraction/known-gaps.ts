@@ -16,7 +16,7 @@ export const KNOWN_GAPS: readonly KnownGap[] = [
   ...asks("dedh and dhai (1:30 and 2:30) aren't read", "hi-part_hours-004", "hl-part_hours-004"),
   ...asks("\"two days later\" isn't read as a date", "hi-hindi_datetime-011"),
   ...asks("a day of the month written as a word isn't read", "hi-number_words-006"),
-  ...asks("short forms and misspellings from chat or speech-to-text aren't known", "en-informal_noisy-003", "hi-informal_noisy-002"),
+  ...asks("short forms and misspellings from chat or speech-to-text aren't known", "hi-informal_noisy-002"),
   ...asks("\"needs an appointment\" before a Hindi doctor's name isn't known as a booking", "mx-mixed_language-004"),
   ...asks("a time range makes it ask for the date too", "en-multiple_candidates-004"),
   ...asks("a move without a verb and with an unclear time: asks for the action", "hi-ambiguous_time-004", "hi-multiple_candidates-004"),

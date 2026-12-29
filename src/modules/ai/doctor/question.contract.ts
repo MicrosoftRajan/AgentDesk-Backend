@@ -6,7 +6,7 @@ import { askLocal, type DoctorLocal } from "./ask-local";
 import { allLines, forModel, LINE_BUDGET, withinBudget, type Budget, type Line } from "./lines";
 import { maskPersonal } from "./mask";
 import { QUESTION_PROMPT } from "./prompts";
-import { asksAboutPerson, hasWord, mentions, refusalFor, searchWords, topicsOf, type Refusal, type Topic } from "./question.rules";
+import { asksAboutPerson, hasWord, mentions, refusalFor, searchWords, topicsOf, wantsPrescriptions, type Refusal, type Topic } from "./question.rules";
 import type { DoctorRecord } from "./record";
 
 export const ANSWER_LINES = 8;
@@ -53,7 +53,8 @@ export async function answerQuestion(local: DoctorLocal, record: DoctorRecord, q
 
   /* The server looks for allergies and medicines itself, in every line, also those that didn't fit. */
   const topics = topicsOf(question);
-  for (const topic of topics) lines.filter((l) => (l.kind === "note" || (topic === "medicine" && l.kind === "prescription")) && mentions(topic, l.text)).slice(0, ADDED_LINES).forEach((l) => show.add(l));
+  const withPrescriptions = wantsPrescriptions(question);
+  for (const topic of topics) lines.filter((l) => (l.kind === "note" || (topic === "medicine" && l.kind === "prescription" && (withPrescriptions || mentions("allergy", l.text)))) && mentions(topic, l.text)).slice(0, ADDED_LINES).forEach((l) => show.add(l));
   /* Nothing yet: look for the question's own words. */
   if (show.size === 0) {
     const words = searchWords(clean(question));

@@ -5,14 +5,14 @@
   npm run doctor:bench -- --freeze                        writes eval/doctors/frozen-doctor.json
   npm run doctor:bench -- --set=blind --provider=local    once, with exactly what is frozen
 
-Made-up records in memory: no database, no Cohere. Prints numbers and ids, never a line, question or reply. The
+Made-up records in memory: no database. Prints numbers and ids, never a line, question or reply. The
 Phase 2.9 and 2.10 gates are separate and stay as they are; this shares no rule with them. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DATASETS, DOCTOR_SETS, loadDoctorCases, type DoctorCase, type DoctorSet } from "../eval/doctors/case";
 import { doctorGates, playQuestion, playSummary, scoreQuestions, scoreSummaries, type QuestionResult, type SummaryResult } from "../eval/doctors/play";
-import { parseDoctorProviderEnv } from "../src/config/doctor-provider-env";
+import { parseLocalLlmEnv } from "../src/config/local-llm-env";
 import type { DoctorLocal } from "../src/modules/ai/doctor/ask-local";
 import { QUESTION_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from "../src/modules/ai/doctor/prompts";
 import type { LlmProvider } from "../src/services/llm/provider";
@@ -113,7 +113,7 @@ async function runScripted(cases: readonly DoctorCase[]): Promise<boolean> {
 async function runLocal(args: Args, cases: readonly DoctorCase[]): Promise<boolean> {
   const problems = preflight(readFacts());
   if (problems.length) throw new Error(problems.join("; "));
-  const local = createDoctorLocal(parseDoctorProviderEnv({ AI_DOCTOR_PROVIDER: "local", DATABASE_URL: "postgres://127.0.0.1:1/none", LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: CAPABILITIES }))!;
+  const local = createDoctorLocal(parseLocalLlmEnv({ LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: CAPABILITIES }));
   const startedAt = new Date().toISOString();
   const monitor = new Monitor();
   await monitor.start();

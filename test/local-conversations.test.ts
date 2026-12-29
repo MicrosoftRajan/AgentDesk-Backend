@@ -165,7 +165,6 @@ describe("failures in the middle (plan 95)", () => {
       assert.ok(["error", "question"].includes((await c.say("woh wala nahi, doosra wala")).kind));
       assert.deepEqual((await saved(c.id)).state.entities, {});
       assert.notEqual((await c.say("5 pm")).kind, "draft");
-      assert.equal(h.cohere.calls, 0);
     });
   it("the model comes back: the next request works in the same conversation", async () => {
     await start({ steps: [{ error: "network" }, book()] });
@@ -180,24 +179,22 @@ describe("failures in the middle (plan 95)", () => {
   });
 });
 
-describe("the provider setting changes in between (plan 95)", () => {
-  it("local to Cohere: Cohere doesn't finish the local request, and an old choice is refused politely", async () => {
-    await start({ steps: [book({ newTime: null })] });
+describe("a conversation the removed hosted model left behind (plan 100)", () => {
+  it("isn't finished by the local model, and an old choice is refused politely", async () => {
+    await start({ steps: [book({ newTime: null }), says({})] });
     const c = await h.talk();
     const asked = await c.say(ASK_TIME);
-    h.switchToCohere();
+    h.asOldRow(c.id);
     assert.equal((await c.tap(asked, "09:00")).kind, "question");
     const row = await saved(c.id);
-    assert.deepEqual([row.intent, row.state.entities, row.state.path], [null, {}, undefined]);
-    assert.equal(h.cohere.calls, 0);
+    assert.deepEqual([row.intent, row.state.entities], [null, {}]);
+    assert.equal(h.model.calls, 1);
   });
-  it("Cohere to local: the same", async () => {
-    await start({ provider: "cohere", cohereSteps: [{ kind: "json", value: { language: "en", intent: "BOOK_APPOINTMENT", entities: { date: "2026-11-30" }, next: { type: "clarify" } } } as Step], steps: [says({})] });
+  it("nothing of it fills a gap in what is said next", async () => {
+    await start({ steps: [book({ newTime: null }), says({})] });
     const c = await h.talk();
-    await c.say("Book a visit on Monday");
-    const before = await saved(c.id);
-    assert.equal(before.state.path, undefined); // Cohere's rows are as they were
-    h.switchToLocal();
+    await c.say(ASK_TIME);
+    h.asOldRow(c.id);
     assert.notEqual((await c.say("5 pm")).kind, "draft");
     assert.deepEqual((await saved(c.id)).state.entities, {});
   });

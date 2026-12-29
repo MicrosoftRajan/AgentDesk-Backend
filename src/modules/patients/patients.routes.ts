@@ -41,7 +41,7 @@ export function createPatientsRouter(deps: {
   router.get("/:id/appointments", ...protect(BY_ID, { params: idParams, query: appointmentsQuery }), c.listAppointments);
 
   /* Plan 39e: the doctor's read-only "Ask AI" summary. Doctor only, then the care rule in the
-  service. POST because every call is audited and costs a Cohere request. */
+  service. POST because every call is audited and asks the model. */
   if (deps.summary) {
     router.post("/:id/ai-summary", ...protect(["doctor"], { params: idParams, body: emptyBody }), c.aiSummary);
   }

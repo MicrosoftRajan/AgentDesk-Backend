@@ -64,7 +64,7 @@ const ENGLISH_MARKERS: ReadonlySet<string> = new Set([
 ]);
 
 const TODAY_WORDS: WordList = { latin: ["today", "aaj"], devanagari: ["आज"] };
-const TOMORROW_WORDS: WordList = { latin: ["tomorrow", "kal"], devanagari: ["कल"] };
+const TOMORROW_WORDS: WordList = { latin: ["tomorrow", "tmrw", "kal"], devanagari: ["कल"] };
 const DAY_AFTER_WORDS: WordList = { latin: ["day after tomorrow", "parso", "parson"], devanagari: ["परसों"] };
 
 const WEEKDAY_WORDS: readonly WordList[] = [

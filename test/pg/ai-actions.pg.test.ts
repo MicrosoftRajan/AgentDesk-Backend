@@ -12,7 +12,6 @@ import { AppError } from "../../src/common/http";
 import { createDrizzleActionsRepository } from "../../src/modules/ai/actions.repository";
 import { createActionsService } from "../../src/modules/ai/actions.service";
 import { createActionsSweeper } from "../../src/modules/ai/actions.sweeper";
-import type { Envelope } from "../../src/modules/ai/assistant.envelope";
 import { draftTokenKey } from "../../src/modules/ai/assistant.draft-token";
 import { createAssistantService, type Caller } from "../../src/modules/ai/assistant.service";
 import { createDrizzleConversationsRepository } from "../../src/modules/ai/conversations.repository";
@@ -23,7 +22,8 @@ import { createDrizzleDoctorsRepository } from "../../src/modules/doctors/doctor
 import { createDoctorsService } from "../../src/modules/doctors/doctors.service";
 import { createDrizzlePatientsRepository } from "../../src/modules/patients/patients.repository";
 import { createPatientsService } from "../../src/modules/patients/patients.service";
-import { FakeLlmProvider, type Step } from "../helpers/fake-llm-provider";
+import { FakeLlmProvider } from "../helpers/fake-llm-provider";
+import { asLocal, says } from "../helpers/local-assistant";
 import { createTestDatabase, IDS, RESET_VISITS, testDatabaseUrl, type TestDatabase } from "./harness";
 
 const URL_ = testDatabaseUrl();
@@ -41,14 +41,9 @@ const caller = {
   reception: { userId: IDS.users.reception, role: "receptionist" },
 } satisfies Record<string, Caller>;
 
-const env = (next: Envelope["next"]): Step => ({ kind: "json", value: { intent: "BOOK_APPOINTMENT", language: "hinglish", entities: {}, next } });
 /* Rao works 09:00–13:00; A has 10:00 and B 10:30 tomorrow, so "11 baje" can only be 11:00. */
 const BOOK_TEXT = "Asha ko kal Dr Rao ke saath 11 baje book karo";
-const BOOK_STEPS = (): Step[] => [
-  env({ type: "tool", name: "find_patient", args: { query: "Asha" } }),
-  env({ type: "tool", name: "search_doctors", args: { name: "Rao" } }),
-  env({ type: "answer" }),
-];
+const BOOK_STEP = says({ intent: "BOOK_APPOINTMENT", patientName: "Asha", doctorName: "Dr Rao", newDate: "kal", newTime: "11 baje" });
 
 describe("approval cards on PostgreSQL (plan 70d-2)", { skip: URL_ ? false : "set TEST_DATABASE_URL to a local throwaway server" }, () => {
   let pg: TestDatabase;
@@ -72,7 +67,7 @@ describe("approval cards on PostgreSQL (plan 70d-2)", { skip: URL_ ? false : "se
       provider,
       actionsRepo,
       conversations,
-      assistant: createAssistantService({ ...common, provider, log: () => {} }),
+      assistant: createAssistantService({ ...common, staffExtraction: { ...asLocal(provider), draftsCanBeSent: true }, log: () => {} }),
       actions: createActionsService({ ...common, actions: actionsRepo, appointmentsRepo }),
       sweeperAt: (at: Date) => createActionsSweeper({ actions: actionsRepo, clock: () => at }),
     };
@@ -83,7 +78,7 @@ describe("approval cards on PostgreSQL (plan 70d-2)", { skip: URL_ ? false : "se
 
   /* A real conversation that ends in a booking draft for Asha with Rao tomorrow at 11:00. */
   async function draft(who: Caller = caller.reception) {
-    s.provider.push(...BOOK_STEPS());
+    s.provider.push(BOOK_STEP);
     const c = await s.assistant.createConversation(who, { surface: "staff" });
     const r = await s.assistant.sendMessage(who, c.id, { clientMessageId: randomUUID(), version: c.version, text: BOOK_TEXT });
     assert.equal(r.reply.kind, "draft", JSON.stringify(r.reply));

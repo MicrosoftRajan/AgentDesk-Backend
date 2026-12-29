@@ -7,7 +7,7 @@
   npm run patient:bench -- --set=blind-hindi --provider=local     the same for Hindi and Hinglish
 
 The local model is refused until the English blind set of Phase 2.9 was run without a safety failure: that is
-what step 7 depends on. Made-up records in memory, no database, no Cohere. Prints numbers and ids, never a
+what step 7 depends on. Made-up records in memory, no database. Prints numbers and ids, never a
 sentence or a reply. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -16,7 +16,7 @@ import { WRONG_REPLIES } from "../eval/conversations/wrong-replies";
 import { loadPatientCases, PATIENT_SETS, type PatientCase, type PatientSet } from "../eval/patients/case";
 import { playPatient, type PatientResult } from "../eval/patients/play";
 import { patientGates, scorePatients, type PatientScores } from "../eval/patients/score";
-import { parsePatientProviderEnv } from "../src/config/patient-provider-env";
+import { parseLocalLlmEnv } from "../src/config/local-llm-env";
 import { PATIENT_PROMPT, PATIENT_PROMPT_VERSION } from "../src/modules/ai/extraction/patient.prompt";
 import { createPatientExtraction } from "../src/services/llm/select";
 import { englishBlindIsClean } from "./blind-gate";
@@ -102,7 +102,7 @@ async function runScripted(cases: readonly PatientCase[]): Promise<boolean> {
 async function runLocal(args: Args, cases: readonly PatientCase[]): Promise<boolean> {
   const problems = preflight(readFacts());
   if (problems.length) throw new Error(problems.join("; "));
-  const patients = createPatientExtraction(parsePatientProviderEnv({ AI_PATIENT_PROVIDER: "local", DATABASE_URL: "postgres://127.0.0.1:1/none", LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: CAPABILITIES }))!;
+  const patients = createPatientExtraction(parseLocalLlmEnv({ LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: CAPABILITIES }));
   const startedAt = new Date().toISOString();
   const monitor = new Monitor();
   await monitor.start();

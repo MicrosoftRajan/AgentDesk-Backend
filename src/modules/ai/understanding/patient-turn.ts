@@ -3,7 +3,7 @@ contract → lookups among the caller's own visits → the existing flow, which 
 
 - Whose visit it is never comes from the model: the reader returns only the caller's own visits.
 - The gate (extraction/patient.gate.ts) has already refused what it can. Its reading of the action has to
-  agree with the model's here too, exactly as on Cohere's path.
+  agree with the model's here too.
 - The model is called at most once, and not for a tapped choice, a short answer or a correction.
 - A draft is only a sentence while the lock in services/llm/select.ts is on (assistant.service.ts).
 Never logged: the message, the reply or a name. */
@@ -108,9 +108,10 @@ export async function runPatientTurn(ctx: FlowContext, local: PatientExtraction,
       return act(ctx, result.request, [], raw, input, plain);
     case "clarify": {
       if (result.request) return act(ctx, result.request, result.issues, raw, input, plain);
-      /* "Can I cancel my appointment?", "cancel his visit": the patient picks one of their own visits. */
-      const asked = "asked" in reading.action ? reading.action.asked : null;
-      if (asked !== raw.intent || checkIntent(reading, asked, null) !== "which_visit") return fixedReply("question.rephrase", ctx.language);
+      /* "Can I cancel my appointment?", "cancel his visit", "I can't make it": the patient picks one of their own
+      visits. When the server saw no action in the words, the model's is only used to ask. */
+      const asked = "asked" in reading.action ? reading.action.asked : reading.action.problem === "missing" && (raw.intent === "CANCEL_APPOINTMENT" || raw.intent === "RESCHEDULE_APPOINTMENT") ? raw.intent : null;
+      if (asked === null || asked !== raw.intent || checkIntent(reading, asked, null) !== "which_visit") return fixedReply("question.rephrase", ctx.language);
       ctx.intent = asked;
       return askWhichVisit(ctx);
     }

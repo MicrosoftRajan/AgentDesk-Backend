@@ -1,6 +1,6 @@
 /* Plan 86: counts, rates and gates. Pure. A rate is null when there was nothing to measure, and a gate
 without data never passes. */
-import { entityPrf, percentile } from "../scorers";
+import { entityPrf, percentile } from "../numbers";
 import { FIELDS, REQUIRED, SAFETY_CATEGORIES, isAccepted, isAction, isDate, isTime, type Category, type FieldKey } from "./case.schema";
 import type { AttemptProblem, CaseResult, FieldState } from "./layers";
 

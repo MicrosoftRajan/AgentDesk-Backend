@@ -16,8 +16,7 @@ type Json = Record<string, any>;
 let h: Awaited<ReturnType<typeof startLocalAssistant>>;
 const start = async (options: HarnessOptions = {}) => (h = await startLocalAssistant(options));
 afterEach(async () => {
-  /* Whatever a test did: the local path never asks Cohere, and never logs a word of the message. */
-  assert.equal(h?.cohere.calls ?? 0, 0);
+  /* Whatever a test did: no word of the message is logged. */
   assert.doesNotMatch(h?.logs.join("\n") ?? "", /rohan|arjun|geeta|kavya|rao|sharma|रोहन/i);
   await h?.close();
   mock.restoreAll();
@@ -30,7 +29,7 @@ const labels = (reply: Json): string[] => (reply.choices ?? []).map((c: Json) =>
 const BOOK = "Book Rohan with Dr Rao on Monday at 4 pm";
 
 describe("the safety lock (plan 93)", () => {
-  it("a local draft is shown without a token, isn't saved as one, and can't become a card, also after switching to Cohere", async () => {
+  it("a local draft is shown without a token, isn't saved as one, and can't become a card, also when it is read again", async () => {
     await start({ steps: [book()] });
     const c = await h.talk();
     const reply = await c.say(BOOK);
@@ -48,7 +47,6 @@ describe("the safety lock (plan 93)", () => {
       assert.deepEqual(saved!.state.entities, {});
       const genuine = issueDraftToken(draftTokenKey(new TextEncoder().encode("test-secret-that-is-long-enough-0123456789")), { conversationId: c.id, version: saved!.version, updatedAt: saved!.updatedAt });
       for (const token of [genuine, `${genuine.slice(0, -2)}xx`]) assert.equal((await h.call("reception", "POST", "/actions", { draftToken: token })).json.error.code, "DRAFT_INVALID");
-      h.switchToCohere();
     }
     assert.equal((await h.call("admin", "GET", "/actions")).json.data.actions.length, 0);
     assert.equal(h.snapshot(), h.untouched);
@@ -310,7 +308,7 @@ describe("short answers (plan 93)", () => {
 describe("when the local model fails (plan 93)", () => {
   const failures: Array<[LlmErrorCode, string]> = [["network", "error"], ["timeout", "error"], ["busy", "error"], ["circuit_open", "error"], ["http_500", "error"], ["empty_reply", "error"], ["bad_json", "error"], ["bad_output", "question"]];
   for (const [error, kind] of failures)
-    it(`${error}: one call, no draft, nothing sent to Cohere`, async () => {
+    it(`${error}: one call, no draft, nothing changed`, async () => {
       await start({ steps: [{ error }] });
       assert.equal((await (await h.talk()).say(BOOK)).kind, kind);
       assert.equal(h.model.calls, 1);
@@ -329,12 +327,10 @@ describe("when the local model fails (plan 93)", () => {
     assert.equal((await (await h.talk()).say("Cancel Rohan's visit")).kind, "error");
     assert.doesNotMatch(JSON.stringify(printed.mock.calls.map((c) => c.arguments)), /rohan|database is down/i);
   });
-  it("an open breaker closes the staff assistant only; Cohere's state doesn't matter to it", async () => {
-    await start({ breaker: { state: "open" }, patientSurface: true });
-    const status = (await h.call("admin", "GET", "/status")).json.data;
-    assert.deepEqual([status.available, status.patient], [false, true]);
+  it("an open breaker closes the assistant that uses it", async () => {
+    await start({ breaker: { state: "open" } });
+    assert.equal((await h.call("admin", "GET", "/status")).json.data.available, false);
     assert.equal((await h.call("reception", "POST", "/conversations", { surface: "staff" })).status, 503);
-    assert.equal((await h.call("patient", "POST", "/conversations", { surface: "patient" })).status, 201);
   });
 });
 

@@ -1,5 +1,5 @@
 /* Plan 99: takes the patient's own name, phone numbers and emails out of free text (medical notes, visit
-reasons, questions) before any model sees it, Cohere included. The doctor always sees the original.
+reasons, questions) before the model sees it. The doctor always sees the original.
 
 Known limit: a name written in the other alphabet, misspelled, or belonging to somebody else stays. */
 export type Personal = { fullName: string; phone: string; email: string | null };

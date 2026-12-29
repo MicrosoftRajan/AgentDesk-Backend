@@ -167,7 +167,7 @@ export function createApp(deps: AppDeps = {}): Express {
         summary: deps.patients.summary
           ? createPatientSummaryService({ ...deps.patients.summary, patients: patientsService })
           : undefined,
-        questions: deps.patients.summary ? createDoctorQuestionService({ ...deps.patients.summary, patients: patientsService }) : undefined,
+        questions: deps.patients.summary?.questions ? createDoctorQuestionService({ ...deps.patients.summary, patients: patientsService }) : undefined,
         protection: createProtection(guards),
         clock: deps.patients.clock,
         timeZone: deps.patients.timeZone,

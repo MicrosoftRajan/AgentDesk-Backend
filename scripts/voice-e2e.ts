@@ -16,7 +16,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createApp } from "../src/app";
-import { parseStaffProviderEnv } from "../src/config/staff-provider-env";
+import { parseLocalLlmEnv } from "../src/config/local-llm-env";
 import { createAsrService } from "../src/modules/asr/asr.service";
 import { createWhisperServerProvider } from "../src/services/asr/whisper-server.adapter";
 import { createStaffExtraction } from "../src/services/llm/select";
@@ -195,7 +195,7 @@ async function main() {
 
     /* ---- 4: the assistant ---- */
     if (!speechOnly) {
-      const staff = createStaffExtraction(parseStaffProviderEnv({ AI_STAFF_PROVIDER: "local", DATABASE_URL: "postgres://127.0.0.1:1/none", LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: "json_schema,json_object,thinking_control" }))!;
+      const staff = createStaffExtraction(parseLocalLlmEnv({ LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: "json_schema,json_object,thinking_control" }));
       if (staff.draftsCanBeSent) throw new Error("the safety lock is off");
       const llm = await startServer(4096);
       stopModel = llm.stop;

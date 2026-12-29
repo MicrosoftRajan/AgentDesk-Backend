@@ -64,8 +64,6 @@ describe("parseEnv", () => {
       DB_POOL_IDLE_TIMEOUT_MS: 30_000,
       DB_CONNECTION_TIMEOUT_MS: 10_000,
       CLINIC_TIMEZONE: "Asia/Kolkata",
-      COHERE_API_KEY: undefined,
-      COHERE_MODEL: "command-a-03-2025",
       AI_PATIENT_ASSISTANT: false,
       SUPABASE_URL: undefined,
       SUPABASE_SERVICE_ROLE_KEY: undefined,
@@ -164,14 +162,9 @@ describe("parseEnv", () => {
     ]);
   });
 
-  it("plan 39e: Cohere key is optional; the model has a default and is checked", () => {
-    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, COHERE_API_KEY: " key-abc ", COHERE_MODEL: "command-r-08-2024" });
-    assert.equal(env.COHERE_API_KEY, "key-abc");
-    assert.equal(env.COHERE_MODEL, "command-r-08-2024");
-    assert.deepEqual(issuesOf({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, COHERE_API_KEY: "a b", COHERE_MODEL: "bad model!" }), [
-      "COHERE_API_KEY must not contain spaces",
-      "COHERE_MODEL must be a model name such as command-a-03-2025",
-    ]);
+  it("plan 100: old Cohere settings are ignored, right or wrong", () => {
+    const env = parseEnv({ DATABASE_URL: VALID_URL, DATABASE_CA_CERT_PATH: CA, CORS_ALLOWED_ORIGINS: CORS, COHERE_API_KEY: "a b", COHERE_MODEL: "bad model!" });
+    assert.ok(!Object.keys(env).some((k) => /cohere/i.test(k)));
   });
 
   it("plan 70g: AI_PATIENT_ASSISTANT is on only for exactly 1", () => {

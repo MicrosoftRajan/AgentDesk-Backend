@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EnvValidationError } from "../src/config/env";
-import { parseLlmEnv } from "../src/config/llm-env";
 import { parseLocalLlmEnv } from "../src/config/local-llm-env";
 import { localUrlProblem } from "../src/services/llm/local.adapter";
 
@@ -91,14 +90,10 @@ describe("only this computer (plan 88)", () => {
   ]) it(`${JSON.stringify(url)} → refused`, () => assert.ok(localUrlProblem(url)));
 });
 
-describe("nothing changes for the server (plan 88)", () => {
-  it("Cohere stays the only provider, whatever the local settings say", () => {
-    assert.equal(parseLlmEnv({ LOCAL_LLM_URL: "http://evil.example" }).AI_PROVIDER, "cohere");
-    assert.throws(() => parseLlmEnv({ AI_PROVIDER: "local" }), /AI_PROVIDER must be cohere/);
-  });
+describe("the example file (plan 88)", () => {
   it("the settings are optional: .env.example has them commented out", () => {
-    const lines = readFileSync(join(__dirname, "../.env.example"), "utf8").split("\n").filter((l) => l.includes("LOCAL_LLM_"));
-    assert.equal(lines.length, 6);
+    const lines = readFileSync(join(__dirname, "../.env.example"), "utf8").split("\n").filter((l) => /LOCAL_LLM_\w+=/.test(l));
+    assert.equal(lines.length, 7);
     assert.ok(lines.every((l) => l.startsWith("# ")));
   });
 });

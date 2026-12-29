@@ -92,7 +92,29 @@ const putsVisitOnADate = (plain: string) =>
   [...findDates(plain), ...findTimes(plain)].some((when) => HAS_VISIT.test(plain.slice(0, when.start).trimEnd()) && THEN_DO.test(plain.slice(when.end)));
 
 /* "agar Rahul na aaye to cancel karo": nothing should happen yet. "if possible" is only politeness. */
-const CONDITION = new RegExp(`${START}${any("if", "unless", "agar", "yadi", "अगर", "यदि")}(?! ${any("possible", "ho sake", "हो सके", "you can", "aap")}${END})${END}`);
+const CONDITION = new RegExp(
+  `${START}${any("if", "unless", "agar", "yadi", "अगर", "यदि")}(?! ${any("possible", "ho sake", "हो सके", "you can", "aap")}${END})${END}|` +
+    /* "once he confirms": it has to wait as well (plan 100) */
+    `${START}(?:once|when|after|as soon as|until)(?: [^ ]+){1,2} (?:confirms?|agrees?|approves?|replies|calls back|decides?)${END}`,
+);
+
+/* Plan 100: "not sure if it is Meera or Lakshmi", "the name was Yusuf but I could be wrong". The action is
+clear, only the person isn't. validateExtraction then always asks for the patient, whatever name was picked. */
+const WHO_IT_IS = new RegExp(
+  `${START}(?:(?:but |and )?(?:i am |we are |i'm |we're |i |we )?(?:not (?:quite |really |entirely )?(?:sure|certain)|unsure|no idea|(?:don't|dont|do not|can't|cannot) (?:know|remember|recall|say|tell)) if (?:it|that|this|he|she|the name|the patient) (?:is|was) (?:[^ ]+ ){1,3}or (?!not${END})[^ ]+` +
+    `|(?:name|patient) (?:is|was) (?:[^ ]+ ){1,3}but (?:i|we) (?:could|may|might) be (?:wrong|mistaken))${END}`,
+);
+const NOT_ABOUT_WHO = new RegExp(`${START}(?:${ACTION_WORD}|${VISIT}|${any("booking", "cancelling", "canceling", "moving", "cancelled", "moved", "booked", "right", "wrong", "correct", "needed", "necessary", "required", "ok", "okay", "good", "allowed", "possible", "too", "still", "today", "tomorrow", "morning", "afternoon", "evening", "dr", "doctor")})${END}`);
+const whoIsUnsure = (plain: string) => {
+  const m = WHO_IT_IS.exec(plain);
+  /* "not sure if it is Monday or Tuesday", "... a move or a cancel", "... right or wrong": not about the person. */
+  return m && !NOT_ABOUT_WHO.test(m[0]) && findDates(m[0]).length === 0 && findTimes(m[0]).length === 0 ? m : null;
+};
+export const asksWho = (plain: string): boolean => whoIsUnsure(plain) !== null;
+const withoutWho = (plain: string): string => {
+  const m = whoIsUnsure(plain);
+  return m ? `${plain.slice(0, m.index)}${plain.slice(m.index + m[0].length)}`.trim() : plain;
+};
 
 /* ---- A request, a question or a doubt ------------------------------------------------------------ */
 
@@ -263,8 +285,13 @@ const OTHER_WORDS: ReadonlyArray<readonly [Action, RegExp]> = (
     ["BOOK_APPOINTMENT", `reserve (?:an?|the)(?: new)? ${VISIT}`],
     ["BOOK_APPOINTMENT", `give${NAMED}{1,2} (?:an?|another) ${VISIT}(?= (?:with|for|on|at|tomorrow|today) )`],
     ["BOOK_APPOINTMENT", `(?<=${START}(?:needs|wants|has) to be )(?:put|pencill?ed) (?:down|in) (?:for|with) (?:dr|doctor)`],
+    /* "Get Harish in with Dr Rao", "wants her uncle booked with Dr Rao" (plan 100) */
+    ["BOOK_APPOINTMENT", `(?<=^|^please |^(?:can|could) you |^(?:can|could) you please )get${NAMED}{1,3} in (?:with|for|on) (?:a|an|the|dr|doctor)`],
+    ["BOOK_APPOINTMENT", `(?<=${START}${WANTS}${NAMED}{1,4} (?<!${VISIT} ))booked(?= (?:with|for|on|in|at) )(?!.* ${any("cancelled", "canceled", "called", "moved", "changed", "shifted", "rescheduled", "postponed", "pushed", "brought", "removed", "deleted")}${END})`],
     ["BOOK_APPOINTMENT", `put${NAMED}{1,2} (?:down|in) (?:then|with (?:dr|doctor)|for (?:dr|doctor))`],
     ["CANCEL_APPOINTMENT", DONE("cancell?ed|called off")],
+    /* "The family says the visit should be cancelled" (plan 100) */
+    ["CANCEL_APPOINTMENT", `(?<=${START}(?:says?|said|asks?|asked|insists?|insisted)(?: that)?${NAMED}{0,4} ${VISIT} )(?:should|must|has to|needs to) be (?:cancell?ed|called off)(?! (?:or|and|by|already|when|once|after|before) )`],
     ["CANCEL_APPOINTMENT", `drop(?! (?:a|an|me|us) )${NAMED}{1,5} ${VISIT}`],
     ["CANCEL_APPOINTMENT", `take${NAMED}{1,2} off the (?:list|schedule|calendar)(?= for (?:dr|doctor) )`],
     ["RESCHEDULE_APPOINTMENT", DONE("moved|changed|shifted|rescheduled|postponed|pushed back|brought forward")],
@@ -424,12 +451,21 @@ const saysTwoWhens = (plain: string) => [findDates(plain), findTimes(plain)].som
 /* "Cancel it when he calls" is for later. "Book him when Dr Sharma is free" only leaves the day open. */
 const LATER = new RegExp(`${START}${any("when", "jab", "जब")}${END}`);
 
+/* "Should I cancel or move it": two different actions with an "or" between them, however each is said (plan 100). */
+const OR_BETWEEN = new RegExp(`${START}${any("or", "ya", "या")}${END}`);
+function betweenTwo(plain: string, mentions: Mention[]): boolean {
+  const inOrder = mentions.filter((m) => m.state === "asked" || m.state === "not_asked").sort((a, b) => a.start - b.start);
+  return inOrder.some((m, i) => i > 0 && m.action !== inOrder[i - 1]!.action && OR_BETWEEN.test(plain.slice(inOrder[i - 1]!.end, m.start)));
+}
+
 /* The one action the transcript asks for, or why there isn't one. */
-export function readAction(plain: string): ActionReading {
+export function readAction(message: string): ActionReading {
+  const plain = withoutWho(message);
   const mentions = mentionsIn(plain);
   const has = (state: Mention["state"]) => mentions.some((m) => m.state === state);
   const asked = mentions.filter((m) => m.state === "asked");
   const actions = new Set(asked.map((m) => m.action));
+  if (betweenTwo(plain, mentions)) return { problem: "ambiguous" };
 
   if (actions.size === 0) {
     if (has("undecided")) return { problem: "ambiguous" };

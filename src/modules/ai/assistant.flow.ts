@@ -47,23 +47,14 @@ function reply(ctx: FlowContext, template: ReplyTemplateKey, extra: Partial<Pick
   };
 }
 
-const lastReadOf = (ctx: FlowContext, tool: string) => (ctx.lastRead?.tool === tool ? ctx.lastRead.handles : []);
-
-/* The front desk needs a patient for a booking; with one search result it is taken, with several the
-user picks. */
-function askPatient(ctx: FlowContext): ReplyDescriptor {
-  return reply(ctx, "question.which_patient", { choices: lastReadOf(ctx, "find_patient") });
-}
-
-function askDoctor(ctx: FlowContext): ReplyDescriptor {
-  return reply(ctx, "question.which_doctor", { choices: lastReadOf(ctx, "search_doctors") });
-}
+const askPatient = (ctx: FlowContext) => reply(ctx, "question.which_patient");
+const askDoctor = (ctx: FlowContext) => reply(ctx, "question.which_doctor");
 
 /* The slot already chosen still fits what this message says. A time or day the user says wins over the
 slot the model picked: it is only shown part of the day (plan 94). A tapped slot comes with neither. */
 function fitsMessage(ctx: FlowContext, slot: { date: string; startTime: string }): boolean {
   if (ctx.timeOptions.length > 0 && !ctx.timeOptions.includes(slot.startTime)) return false;
-  const when = ctx.messageDate ? resolveDate(ctx, {}, false) : null;
+  const when = ctx.messageDate ? resolveDate(ctx, false) : null;
   return !when || ("date" in when && when.date === slot.date);
 }
 
@@ -76,7 +67,7 @@ async function slotFor(ctx: FlowContext, doctorHandle: string, exclude?: { date:
   if (current && current.doctorId === doctor.id && fitsMessage(ctx, current) && !(exclude && exclude.date === current.date && exclude.startTime === current.startTime)) {
     return { slot: state.entities.slot! };
   }
-  const when = resolveDate(ctx, {}, false);
+  const when = resolveDate(ctx, false);
   if (!when) return { ask: reply(ctx, "question.which_date") };
   if ("outside" in when) return { ask: reply(ctx, "question.which_date", { args: { date: when.outside } }) };
   state.entities.date = when.date;
@@ -163,16 +154,13 @@ async function appointmentFor(ctx: FlowContext): Promise<{ handle: string } | { 
   if (await usable(state.entities.appointment)) return { handle: state.entities.appointment! };
   state.entities.appointment = undefined;
 
-  let candidates = lastReadOf(ctx, "list_appointments");
-  if (candidates.length === 0) {
-    const patient = resolveHandle(state, state.entities.patient, "patient");
-    if (!patient) return isFrontDesk(ctx.role) ? { ask: askPatient(ctx) } : { ask: reply(ctx, "question.which_appointment") };
-    const rows = await ctx.track("list_appointments", () => ctx.reader.listAppointments({ patientId: patient.id, upcomingOnly: true }));
-    candidates = rows.slice(0, MAX_ROWS).map((a) => {
-      assignHandle(state, { type: "doctor", id: a.doctorId });
-      return assignHandle(state, { type: "appointment", id: a.id });
-    });
-  }
+  const patient = resolveHandle(state, state.entities.patient, "patient");
+  if (!patient) return isFrontDesk(ctx.role) ? { ask: askPatient(ctx) } : { ask: reply(ctx, "question.which_appointment") };
+  const rows = await ctx.track("list_appointments", () => ctx.reader.listAppointments({ patientId: patient.id, upcomingOnly: true }));
+  const candidates = rows.slice(0, MAX_ROWS).map((a) => {
+    assignHandle(state, { type: "doctor", id: a.doctorId });
+    return assignHandle(state, { type: "appointment", id: a.id });
+  });
   const checks = await Promise.all(candidates.map(usable));
   const open = candidates.filter((_, i) => checks[i]);
   if (open.length === 1) {
@@ -259,10 +247,9 @@ async function availability(ctx: FlowContext): Promise<ReplyDescriptor> {
   const { state } = ctx;
   if (!resolveHandle(state, state.entities.doctor, "doctor")) return askDoctor(ctx);
   const doctor = resolveHandle(state, state.entities.doctor, "doctor")!;
-  const when = resolveDate(ctx, {}, true)!;
+  const when = resolveDate(ctx, true)!;
   if ("outside" in when) return reply(ctx, "question.which_date", { args: { date: when.outside } });
   state.entities.date = when.date;
-  /* Read again even if the model did: its list is cut short. */
   const times = await ctx.track("check_free_times", () => ctx.reader.freeSlots(doctor.id, when.date));
   const choices = nearestTimes(times, ctx.timeOptions, MAX_CHOICES).map((t) => assignHandle(state, { type: "slot", doctorId: doctor.id, date: when.date, startTime: t }));
   return reply(ctx, "answer.slots", { args: { doctor: state.entities.doctor, date: when.date, count: times.length }, choices });
@@ -270,15 +257,9 @@ async function availability(ctx: FlowContext): Promise<ReplyDescriptor> {
 
 async function listAppointments(ctx: FlowContext): Promise<ReplyDescriptor> {
   const { state } = ctx;
-  if (ctx.lastRead?.tool === "list_appointments") {
-    return reply(ctx, "answer.appointments", {
-      args: { patient: ctx.lastRead.patient, date: ctx.lastRead.date, count: ctx.lastRead.handles.length },
-      choices: ctx.lastRead.handles,
-    });
-  }
   const patient = resolveHandle(state, state.entities.patient, "patient");
   const own = ctx.role === "patient"; // no date means every upcoming visit, not only today's
-  const when = resolveDate(ctx, {}, !patient && !own);
+  const when = resolveDate(ctx, !patient && !own);
   const date = when ? ("date" in when ? when.date : when.outside) : undefined;
   const rows = await ctx.track("list_appointments", () =>
     ctx.reader.listAppointments({ patientId: patient?.id, date, upcomingOnly: (!!patient || own) && !date }),
@@ -291,16 +272,13 @@ async function listAppointments(ctx: FlowContext): Promise<ReplyDescriptor> {
 }
 
 async function daySummary(ctx: FlowContext): Promise<ReplyDescriptor> {
-  const date = ctx.lastRead?.tool === "day_summary" && ctx.lastRead.date ? ctx.lastRead.date : (() => {
-    const when = resolveDate(ctx, {}, true)!;
-    return "date" in when ? when.date : when.outside;
-  })();
+  const when = resolveDate(ctx, true)!;
+  const date = "date" in when ? when.date : when.outside;
   ctx.state.entities.date = date;
   return reply(ctx, "answer.day_summary", { args: { date } });
 }
 
 async function findDoctor(ctx: FlowContext): Promise<ReplyDescriptor> {
-  if (ctx.lastRead?.tool === "search_doctors") return reply(ctx, "answer.doctors", { choices: ctx.lastRead.handles, args: { count: ctx.lastRead.handles.length } });
   const rows = (await ctx.track("search_doctors", () => ctx.reader.listDoctors())).slice(0, MAX_ROWS);
   const handles = rows.map((d) => assignHandle(ctx.state, { type: "doctor", id: d.id }));
   return reply(ctx, "answer.doctors", { choices: handles, args: { count: handles.length } });
@@ -350,13 +328,5 @@ export function applyChoice(ctx: FlowContext, handle: string): void {
     case "A":
       e.appointment = handle;
       break;
-  }
-}
-
-/* A propose_* call's handles fill the entities; the flow then verifies them. */
-export function applyProposal(ctx: FlowContext, args: Record<string, unknown>): void {
-  for (const key of ["patient", "doctor", "slot", "appointment"] as const) {
-    const value = args[key];
-    if (typeof value === "string") applyChoice(ctx, value);
   }
 }

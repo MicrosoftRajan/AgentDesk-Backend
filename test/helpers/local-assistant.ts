@@ -128,7 +128,10 @@ class OwnReader extends Reader {
   }
 }
 
-export type HarnessOptions = { patients?: { confirm: boolean }; steps?: Step[]; model?: LlmProvider; breaker?: StaffExtraction["breaker"]; draftsCanBeSent?: boolean; clinic?: typeof CLINIC; provider?: "cohere"; cohereSteps?: Step[]; cohereModel?: LlmProvider; patientSurface?: boolean };
+/* A scripted model in the place of the local one, for tests that build the assistant themselves. */
+export const asLocal = (provider: LlmProvider) => ({ provider, breaker: { state: "closed" as const }, maxTokens: 400, temperature: 0 });
+
+export type HarnessOptions = { patients?: { confirm: boolean }; steps?: Step[]; model?: LlmProvider; breaker?: StaffExtraction["breaker"]; healthy?: () => boolean; draftsCanBeSent?: boolean; clinic?: typeof CLINIC; patientSurface?: boolean; schemaReady?: boolean; now?: () => Date; limit?: { max: number; windowMs: number } };
 
 export async function startLocalAssistant(options: HarnessOptions = {}) {
   const clinic = options.clinic ?? CLINIC;
@@ -158,20 +161,16 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
   const readerFor = (caller: { userId: string; role: UserRole }) => (caller.role === "patient" ? own[caller.userId]! : reader);
 
   const model = new FakeLlmProvider(options.steps ?? []);
-  const cohere = new FakeLlmProvider(options.cohereSteps ?? []);
   const logs: string[] = [];
-  const clock = () => NOW;
-  /* Read on every request, so a test can switch the server back to Cohere. */
-  const local: StaffExtraction = { provider: options.model ?? model, breaker: options.breaker ?? { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeSent: options.draftsCanBeSent ?? false };
-  const staff: { current: StaffExtraction | undefined } = { current: options.provider === "cohere" || options.patients ? undefined : local };
+  const clock = options.now ?? (() => NOW);
+  const local: StaffExtraction = { provider: options.model ?? model, breaker: options.breaker ?? { state: "closed" }, ...(options.healthy ? { healthy: options.healthy } : {}), maxTokens: 400, temperature: 0, draftsCanBeSent: options.draftsCanBeSent ?? false };
   const forPatients: PatientExtraction = { ...local, draftsCanBeConfirmed: options.patients?.confirm ?? false };
-  const patients: { current: PatientExtraction | undefined } = { current: options.provider === "cohere" || !options.patients ? undefined : forPatients };
-  const build = () =>
-    createAssistantService({
-      conversations: conversations.repo, provider: options.cohereModel ?? cohere, breaker: { state: "closed" }, staffExtraction: staff.current, patientExtraction: patients.current, schemaReady: () => true, patientSurface: () => options.patientSurface === true || options.patients !== undefined,
-      readerFor, draftKey: KEY, clock, timeZone: TZ, limit: { max: 100_000, windowMs: 1 }, log: (line) => logs.push(line),
+  /* What the app is told to be able to do. A test may change it between two requests. */
+  const sw = { patientSurface: options.patientSurface === true || options.patients !== undefined, schemaReady: options.schemaReady !== false };
+  const service = createAssistantService({
+      conversations: conversations.repo, staffExtraction: local, patientExtraction: forPatients, schemaReady: () => sw.schemaReady, patientSurface: () => sw.patientSurface,
+      readerFor, draftKey: KEY, clock, timeZone: TZ, limit: options.limit ?? { max: 100_000, windowMs: 1 }, log: (line) => logs.push(line),
     });
-  let service = build();
   const cards = createActionsService({ actions: actions.repo, conversations: conversations.repo, appointmentsRepo: appointments, readerFor, draftKey: KEY, clock, timeZone: TZ, schemaReady: () => true, limit: { max: 1000, windowMs: 1 } });
 
   /* What the app's Confirm button calls. */
@@ -222,17 +221,9 @@ export async function startLocalAssistant(options: HarnessOptions = {}) {
 
   const snapshot = () => JSON.stringify(appointments.appointments);
   return {
-    model, cohere, reader, own, visits, appointments, actions, conversations, logs, call, talk, snapshot, untouched: snapshot(),
-    switchToCohere: () => {
-      staff.current = undefined;
-      patients.current = undefined;
-      service = build();
-    },
-    switchToLocal: () => {
-      if (options.patients) patients.current = forPatients;
-      else staff.current = local;
-      service = build();
-    },
+    model, sw, reader, own, visits, appointments, actions, conversations, logs, call, talk, snapshot, untouched: snapshot(),
+    /* A conversation as the removed hosted-model path left it: no path in its state. */
+    asOldRow: (id: string) => void delete (conversations.rawConversation(id)!.state as Json).path,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }

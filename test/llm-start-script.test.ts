@@ -63,7 +63,7 @@ describe("start-llama-server.sh", { skip: present ? false : "AgentDesk-AI/ is no
   it("starts with fixed, safe settings and an empty environment (checked in the script itself)", () => {
     const code = readFileSync(SCRIPT, "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
     assert.match(code, /exec \/usr\/bin\/env -i HOME=\S+ PATH=\S+ "\$BIN"/);
-    for (const flag of ["--host 127.0.0.1", "--port 8080", "--ctx-size \"$CONTEXT\"", "--parallel 1", "--cache-ram 0", "--reasoning off", "--cors-origins localhost", "--no-ui", "--no-slots", "--offline", "--log-verbosity 3"]) {
+    for (const flag of ["--host 127.0.0.1", "--port 8080", "--ctx-size \"$CONTEXT\"", "--parallel 1", "--cache-ram 0", "--reasoning off", "--cors-origins localhost,http://host.docker.internal:8080 ", "--no-ui", "--no-slots", "--offline", "--log-verbosity 3"]) {
       assert.ok(code.includes(` ${flag}`), flag);
     }
     const command = code.slice(code.indexOf("exec /usr/bin/env"));

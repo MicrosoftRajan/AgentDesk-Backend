@@ -21,7 +21,6 @@ import { createMedicalRecordsService } from "./modules/medical-records/medical-r
 import { createSupabaseStorage, unavailableStorage } from "./modules/medical-records/medical-records.storage";
 import { startServer } from "./server";
 import { createResendSender } from "./services/email.service";
-import { createCohereSummarizer } from "./services/cohere";
 import { createDrizzleSummaryAuditRepository } from "./modules/ai/summary-audit.repository";
 import { createDrizzleStaffRepository } from "./modules/staff/staff.repository";
 import { createDrizzleFavouritesRepository } from "./modules/favourites/favourites.repository";
@@ -32,20 +31,15 @@ import { createActionsSweeper } from "./modules/ai/actions.sweeper";
 import { readAiSchemaReady } from "./modules/ai/assistant.availability";
 import { draftTokenKey } from "./modules/ai/assistant.draft-token";
 import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
-import { createCohereProvider } from "./services/llm/cohere.adapter";
-import { CircuitBreaker, withResilience } from "./services/llm/resilience";
-import { createDoctorLocal, createPatientExtraction, createStaffExtraction, describeProviders } from "./services/llm/select";
-import { parseDoctorProviderEnv, type DoctorProviderEnv } from "./config/doctor-provider-env";
-import { parsePatientProviderEnv, type PatientProviderEnv } from "./config/patient-provider-env";
-import { parseStaffProviderEnv, type StaffProviderEnv } from "./config/staff-provider-env";
+import { createLocalRuntime, describeAi, LOCAL_DOCTOR_QUESTIONS_ENABLED } from "./services/llm/select";
+import { parseAiEnv, removedAiSettings, type AiEnv } from "./config/ai-env";
+import { createAsrHealthMonitor } from "./modules/asr/asr.health";
 import { createAsrService } from "./modules/asr/asr.service";
 import { createWhisperServerProvider } from "./services/asr/whisper-server.adapter";
 
 let env: Env;
 let authEnv: AuthEnv;
-let staffProvider: StaffProviderEnv;
-let patientProvider: PatientProviderEnv;
-let doctorProvider: DoctorProviderEnv;
+let aiEnv: AiEnv;
 
 try {
   const issues: string[] = [];
@@ -60,18 +54,12 @@ try {
   };
   const parsedEnv = attempt(() => parseEnv(process.env));
   const parsedAuthEnv = attempt(() => parseAuthEnv(process.env));
-  // Plans 91 and 93: Cohere unless AI_STAFF_PROVIDER=local, which is refused outside local development.
-  const parsedStaffProvider = attempt(() => parseStaffProviderEnv(process.env));
-  // Plan 98: the same for patients, with its own setting.
-  const parsedPatientProvider = attempt(() => parsePatientProviderEnv(process.env));
-  // Plan 99: the same for the doctor's Ask AI.
-  const parsedDoctorProvider = attempt(() => parseDoctorProviderEnv(process.env));
-  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedStaffProvider || !parsedPatientProvider || !parsedDoctorProvider) throw new EnvValidationError(issues);
+  // Plan 100: Qwen on this computer, or no AI. Refused outside local development.
+  const parsedAiEnv = attempt(() => parseAiEnv(process.env));
+  if (issues.length > 0 || !parsedEnv || !parsedAuthEnv || !parsedAiEnv) throw new EnvValidationError(issues);
   env = parsedEnv;
   authEnv = parsedAuthEnv;
-  staffProvider = parsedStaffProvider;
-  patientProvider = parsedPatientProvider;
-  doctorProvider = parsedDoctorProvider;
+  aiEnv = parsedAiEnv;
 } catch (error) {
   if (!(error instanceof EnvValidationError)) throw error;
   console.error(error.message);
@@ -112,16 +100,13 @@ void assertSchemaReady(database.db).then(
 );
 
 function start(aiSchemaReady: boolean) {
-// Plan 70d: the assistant. Cohere (AI_PROVIDER stays cohere); no key → 503.
-const aiBreaker = new CircuitBreaker();
-const aiProvider = env.COHERE_API_KEY
-  ? withResilience(createCohereProvider({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL }), { breaker: aiBreaker })
-  : undefined;
-// Plans 91, 98 and 99: undefined unless AI_STAFF_PROVIDER, AI_PATIENT_PROVIDER or AI_DOCTOR_PROVIDER is local. There is no fallback to Cohere.
-const staffExtraction = createStaffExtraction(staffProvider);
-const patientExtraction = createPatientExtraction(patientProvider);
-const doctorLocal = createDoctorLocal(doctorProvider);
-console.info(describeProviders(staffProvider, aiProvider !== undefined, patientProvider, doctorProvider));
+// Plan 100: staff, patients and doctors share one local model, one queue and one circuit breaker, and the model's
+// health is checked every 10 seconds. No LOCAL_LLM_URL → the AI routes answer 503. There is no other provider.
+const localRuntime = aiEnv.local && createLocalRuntime(aiEnv.local, { monitor: (provider) => createAsrHealthMonitor({ provider, intervalMs: 10_000 }) });
+localRuntime?.start();
+console.info(describeAi(localRuntime !== undefined, aiEnv.realData));
+const ignored = removedAiSettings(process.env);
+if (ignored) console.warn(ignored);
 const aiConversations = createDrizzleConversationsRepository(database.db);
 const aiActions = createDrizzleActionsRepository(database.db);
 const liveHub = createLiveHub();
@@ -134,9 +119,11 @@ if (aiSchemaReady) {
   setInterval(() => void cardSweeper.sweep(), 60 * 1000).unref();
 }
 // Plan 79: speech-to-text. whisper-server is reached only from here, on a private address (ASR_URL).
+// Plan 100: with the local language model on, the two take turns.
 // No ASR_URL → transcribe answers 503 ASR_UNAVAILABLE and status reports { available: false }.
+const whisper = env.ASR_URL ? createWhisperServerProvider({ baseUrl: env.ASR_URL }) : undefined;
 const asr = createAsrService({
-  provider: env.ASR_URL ? createWhisperServerProvider({ baseUrl: env.ASR_URL }) : undefined,
+  provider: whisper && localRuntime ? localRuntime.gate.speech(whisper) : whisper,
   ffmpegPath: env.FFMPEG_PATH,
   maxSeconds: env.ASR_MAX_SECONDS,
   timeoutMs: env.ASR_TIMEOUT_MS,
@@ -171,17 +158,13 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     repo: createDrizzlePatientsRepository(database.db),
     clock: () => new Date(),
     timeZone: env.CLINIC_TIMEZONE,
-    // Plan 39e: no key → the summary route answers 503 and the app shows "not available yet".
+    // Plan 39e: no local model → the summary route answers 503 and the app shows "not available yet".
     summary: {
       audit: createDrizzleSummaryAuditRepository(database.db),
-      // Plan 99: with the local model, the Cohere client for doctors isn't even created.
-      local: doctorLocal,
+      local: localRuntime?.doctors,
+      questions: LOCAL_DOCTOR_QUESTIONS_ENABLED,
       prescriptions: createDrizzlePrescriptionsRepository(database.db),
       reports: medicalRecords.repo,
-      summarizer: env.COHERE_API_KEY && !doctorLocal
-        ? createCohereSummarizer({ apiKey: env.COHERE_API_KEY, model: env.COHERE_MODEL })
-        : undefined,
-      model: env.COHERE_MODEL,
       clock: () => new Date(),
     },
   },
@@ -213,10 +196,8 @@ startServer(env, [{ name: "database pool", run: database.close }], {
   // Plan 70d: the staff AI assistant (needs sql/011; without it the routes answer 503).
   assistant: {
     conversations: aiConversations,
-    provider: aiProvider,
-    breaker: aiBreaker,
-    staffExtraction,
-    patientExtraction,
+    staffExtraction: localRuntime?.staff,
+    patientExtraction: localRuntime?.patients,
     schemaReady: () => aiSchemaReady,
     // Plan 70g (Q3): the patient surface stays closed unless AI_PATIENT_ASSISTANT=1.
     patientSurface: () => env.AI_PATIENT_ASSISTANT,
@@ -239,5 +220,5 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     timeZone: env.CLINIC_TIMEZONE,
   },
   asr: { service: asr },
-}, [{ name: "speech-to-text queue", run: asr.drain }]);
+}, [{ name: "speech-to-text queue", run: asr.drain }, ...(localRuntime ? [{ name: "local model queue", run: localRuntime.drain }] : [])]);
 }

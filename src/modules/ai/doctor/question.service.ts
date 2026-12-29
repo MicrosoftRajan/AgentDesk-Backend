@@ -1,4 +1,5 @@
-/* Plan 99: POST /api/v1/patients/:id/ai-question. Only with AI_DOCTOR_PROVIDER=local, for development.
+/* Plan 99: POST /api/v1/patients/:id/ai-question. Built but not validated, so it is off:
+the route exists only while LOCAL_DOCTOR_QUESTIONS_ENABLED (services/llm/select.ts) is true.
 
 Order: doctor role → per-doctor limit → local model configured (503) → care rule (404) → the server's rules on
 the question → audit row → local model → audit outcome. The record is read again for every question. The question

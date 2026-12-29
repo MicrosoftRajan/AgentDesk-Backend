@@ -74,6 +74,7 @@ const AROUND: ReadonlyArray<readonly [string, RegExp]> = [
   ["take", /^ off the (?:list|schedule|calendar) for /],
   ["bring", /^ forward to /],
   ["put", /^ (?:down|in) (?:then|with|for)(?= |$)/],
+  ["get", /^ in (?:with|for|on) /],
   ["give", /^ (?:an?|another) (?:slot|appointment|visit|booking) /],
 ];
 /* "The visit [Arun] has on Tuesday"; "[Arun] needs to be put down for Dr Rao" */
@@ -145,9 +146,12 @@ export function patientPlaces<P extends Span>(plain: string, places: readonly P[
   const isWhen = (i: number) => whens.some((w) => starts[i]! < w.end && w.start < starts[i]! + words[i]!.length);
   const range = (p: Span): [number, number] => [starts.indexOf(p.start), starts.findIndex((s, i) => s + words[i]!.length === p.end)];
   const inPlace = (i: number) => places.some((p) => starts[i]! >= p.start && starts[i]! < p.end);
+  /* "some other day", "another time" (plan 100) */
+  const isOtherDay = (i: number) => /^(?:other|another)$/.test(words[i] ?? "") && /^(?:day|date|time|slot)$/.test(words[i + 1] ?? "");
   /* Could be somebody's name. A name after "Dr" is the doctor's. */
   const isPerson = (i: number): boolean => {
     const w = words[i];
+    if (isOtherDay(i)) return false;
     return w !== undefined && (inPlace(i) || (!known(w) && !EVERYDAY.has(w) && !VISIT.has(w) && !BETWEEN.has(w) && !VERB_BEFORE.has(w) && !WHICH.has(w) && !isTitle(w) && !(i > 0 && isTitle(words[i - 1]!)) && !WHEN_WORDS.has(w) && !isWhen(i)));
   };
   /* "Arun [ki Monday wali] visit", and without the word: "Arun ki cancel karo" */

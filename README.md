@@ -4,7 +4,7 @@ Express 5 + TypeScript server for the AgentDesk clinic app. It handles login, do
 
 - **Login** is custom code in this process, backed by our own `users` table.
 - **Supabase** hosts PostgreSQL only. The Expo app never connects to the database.
-- **AI** runs only on the server, behind a provider interface. Cohere is the default and only enabled provider.
+- **AI** runs only on the server and only with local models: Qwen3-4B for text and Whisper for speech. It is for development with made-up data; the server refuses the language model in production.
 
 Design detail: [`docs/03-architecture.md`](../docs/03-architecture.md), [`docs/09-ai-architecture.md`](../docs/09-ai-architecture.md), [`docs/AUTHENTICATION.md`](../docs/AUTHENTICATION.md). This file covers how the server is built, how the AI works, and how to run and check it.
 
@@ -27,13 +27,11 @@ flowchart LR
   end
   subgraph LLM["services/llm (server only)"]
     P[LlmProvider interface]
-    CO[Cohere adapter: default]
-    HF[Hugging Face adapter: eval only]
+    CO[Local adapter: Qwen on this computer]
   end
   DB[(Supabase Postgres)]
   UI -- HTTPS + Bearer token --> G --> M --> DB
   G --> AI --> P --> CO
-  P -.-> HF
   AI -- read-only tools --> M
   M -- after commit --> LIVE -- events --> UI
 ```
@@ -96,11 +94,11 @@ The two AI jobs start only when the AI tables from migration 011 exist.
 
 ### Design principles
 
-1. **The AI parses and plans. It never executes.** The model turns a message into a structured decision: an intent, entities, and the next step. Server code decides what runs, and only a person's tap on a dedicated endpoint changes a record.
+1. **The AI reads. It never executes.** The model says what a message asks for and quotes the words it relies on. Server code checks the quotes and decides what happens, and only a person's tap changes a record.
 2. **The server writes every word the user sees.** Replies come from templates in English, Hindi, or Hinglish, filled with verified data. The model has no free-text output, so it can never say "booked" when nothing was booked.
-3. **The model sees handles, not data.** It sees `P1`, `D1`, `A1`, and `S1`, never database IDs, phone numbers, emails, dates of birth, or notes.
+3. **The model sees the message, not the records.** For staff and patients it gets fixed instructions and the message itself. For a doctor's summary it gets numbered lines of one patient's record and returns line numbers. It never gets database IDs, phone numbers, emails or dates of birth from the server.
 4. **AI changes follow the same rules as manual ones.** AI reads go through the existing services, and AI writes go through the existing appointment writer, so every access check and slot check still runs.
-5. **The provider can be swapped, and Cohere is the default.** One interface sits in front of every model. A switch needs a passing eval and explicit approval.
+5. **The only language model is local.** Qwen3-4B runs on the developer's computer behind one small interface. No message goes to an outside AI service, and there is no fallback to one (plan 100).
 6. **Nothing personal stays on the device or in logs.** The transcript lives in app memory only. The server stores workflow state (step, intent, handles), never message text, and deletes it after 24 hours.
 
 ### System context
@@ -126,7 +124,7 @@ flowchart LR
     WR[Appointment writer]
     LIVE[Live hub]
   end
-  LLM[LLM provider<br/>Cohere · default]
+  LLM[Qwen3-4B via llama.cpp<br/>same computer · development only]
   DB[(Supabase Postgres)]
 
   R --> SA & AP
@@ -134,7 +132,7 @@ flowchart LR
   D --> DS
   SA & AP & PA & DS & BK -- HTTPS + Bearer --> GW
   GW --> AIM & DOM
-  AIM -- redacted, handle-only prompt --> LLM
+  AIM -- the message, or record lines --> LLM
   AIM -- read tools --> DOM
   AIM -- approved card --> WR
   BK --> WR
@@ -164,23 +162,23 @@ flowchart TB
   subgraph L3["3 · Orchestration"]
     direction LR
     O1[Normalizer<br/>language · dates · times]
-    O2[Orchestrator loop<br/>≤ 4 model rounds]
+    O2[Understanding<br/>one model call at most]
     O3[Decision engine<br/>pure code]
     O4[Reply templates<br/>en · hi · hinglish]
   end
   subgraph L4["4 · Tools"]
     direction LR
-    T1[Registry + role allow-list]
+    T1[Registry<br/>dates · specializations]
     T2[Handle table<br/>P/D/A/S ↔ real IDs]
-    T3[5 read tools]
-    T4[3 draft tools]
+    T3[Lookups]
+    T4[Drafts]
   end
   subgraph L5["5 · Model gateway (services/llm)"]
     direction LR
     M1[LlmProvider interface]
-    M2[Resilience<br/>deadline · retry · circuit breaker]
-    M3[Cohere adapter]
-    M4[Hugging Face adapter<br/>eval only]
+    M2[Resilience<br/>deadline · circuit breaker]
+    M3[Queue<br/>one request at a time]
+    M4[Local adapter<br/>loopback address only]
   end
   subgraph L6["6 · Domain & data"]
     direction LR
@@ -199,8 +197,8 @@ flowchart TB
 | 1 · Experience | Shows answers, choices, and draft cards. Keeps the transcript in memory only. | Frontend repo: `src/shared/assistant/`, `src/features/staff/assistant/`, `src/features/patients/assistant/` |
 | 2 · AI API | Auth-guarded routes under `/api/v1/ai`, ownership checks, `Cache-Control: no-store` | [`assistant.routes.ts`](src/modules/ai/assistant.routes.ts), [`actions.routes.ts`](src/modules/ai/actions.routes.ts) |
 | 3 · Orchestration | Normalizes input, calls the model, decides the next step, builds the reply | [`assistant.service.ts`](src/modules/ai/assistant.service.ts), [`assistant.normalize.ts`](src/modules/ai/assistant.normalize.ts), [`assistant.decision.ts`](src/modules/ai/assistant.decision.ts), [`assistant.replies.ts`](src/modules/ai/assistant.replies.ts) |
-| 4 · Tools | Lists the tools, limits them by role, maps handles to real records | [`tools/`](src/modules/ai/tools) |
-| 5 · Model gateway | Hides which provider is used. Validates JSON, handles timeouts, retries, and outages. | [`services/llm/`](src/services/llm) |
+| 4 · Tools | Match names, dates and times to records the caller may see, and give them handles | [`tools/`](src/modules/ai/tools) |
+| 5 · Model gateway | Validates JSON, handles the queue, timeouts, and outages | [`services/llm/`](src/services/llm) |
 | 6 · Domain & data | Applies the existing business rules, computes free slots, writes in one transaction, and keeps the audit tables | `modules/appointments`, `modules/doctors`, [`sql/011-ai-assistant.sql`](sql/011-ai-assistant.sql) |
 
 ### One message, end to end
@@ -212,7 +210,7 @@ sequenceDiagram
   participant App
   participant API as AI API
   participant ORC as Orchestrator
-  participant LLM as LLM provider
+  participant LLM as Local model
   participant T as Read tools / services
   participant DB as Postgres
 
@@ -221,13 +219,12 @@ sequenceDiagram
   API->>ORC: caller (from JWT) + text
   ORC->>ORC: normalize: kal → date, 4 baje → 16:00, lang = hinglish
   ORC->>DB: load conversation state (owner + version)
-  loop up to 4 rounds
-    ORC->>LLM: role prompt + handles + state
-    LLM-->>ORC: envelope {intent, entities, next}
-    ORC->>ORC: decision engine: read / fill / retry / refuse / settle
-    ORC->>T: search_doctors → D1, check_free_times(D1) → S1..Sn
-    T->>DB: existing queries, existing access checks
-  end
+  ORC->>ORC: short answer, correction or tap? then the model isn't asked
+  ORC->>LLM: fixed instructions + the message
+  LLM-->>ORC: action + quotes from the message
+  ORC->>ORC: check every quote; the server reads the action itself too
+  ORC->>T: search_doctors → D1, check_free_times(D1) → S1..Sn
+  T->>DB: existing queries, existing access checks
   ORC->>DB: save state (version+1), ai_requests metrics (no text)
   ORC-->>App: template reply + choices (handles)
   App-->>U: answer / question / draft card
@@ -267,19 +264,19 @@ flowchart LR
 ### Cross-cutting concerns
 
 **Security**
-- Keys (`COHERE_API_KEY`, `HF_TOKEN`) exist only in the server's env.
-- User text and tool results are passed to the model as data, never as instructions.
+- There is no AI key. The model server listens on this computer only, and the backend refuses any other address.
+- The message is passed to the model as data, never as instructions.
 - No tool writes, and no confirmation can come from typed text.
 - zod checks every route and every tool argument.
 
 **Privacy**
-- The model receives handles only. Patient names go only to front-desk `find_patient` results.
-- Hugging Face must be pinned to one provider, with no failover between providers.
+- Messages, record lines and audio stay on the computer that runs the server. Tool results never go to the model.
+- With no local model, the AI is off. Nothing is sent anywhere else.
 
 **Reliability**
 - Each message has a 20 s deadline.
-- A failed call is retried once, and only on timeout, network error, 429, or 5xx.
-- A bad envelope gets one repair attempt.
+- One request runs at a time and two may wait. Nothing is retried.
+- An unusable reply asks the person to say it another way. It never becomes an action.
 - After 5 failures in 60 s, the circuit breaker opens and returns `503 AI_UNAVAILABLE` for 30 s. The app never falls back to demo data.
 
 **Observability**
@@ -287,7 +284,7 @@ flowchart LR
 - Commands, prompts, model replies, names, and phone numbers are never logged.
 
 **Quality**
-- An eval harness runs 300 synthetic cases in English, Hindi, and Hinglish ([`eval/`](eval)).
+- Made-up messages in English, Hindi, Hinglish and mixed script are measured with the real model. **The targets aren't met yet**, so nothing the local model drafts can be sent or confirmed.
 
 ### Deployment view
 
@@ -300,22 +297,20 @@ flowchart LR
     EX[Express API + WebSocket]
     SW[Sweepers<br/>retention 15 min · cards 1 min]
   end
-  CO[(Cohere API)]
   SB[(Supabase Postgres<br/>agentdesk_app role, TLS pinned CA)]
   Client -- HTTPS / WSS --> EX
-  EX -- HTTPS --> CO
   EX & SW -- TLS --> SB
 ```
 
-The rate limits and the circuit breaker are kept in memory, which assumes a single backend instance (true today). Scaling to several instances would need a shared store.
+The rate limits and the circuit breaker are kept in memory, which assumes a single backend instance (true today). Scaling to several instances would need a shared store. The language model isn't in this picture: the server refuses it in production (see plan 100 for what is missing).
 
 ### What comes next
 
 | Next | What changes | What stays |
 |---|---|---|
 | **70f** Doctor assistant | Opens the `doctor` surface with read tools only | Doctors' own changes still go through change requests |
-| **Provider switch** (e.g. Qwen on Hugging Face) | Changes `AI_PROVIDER` and the adapter configuration, after the eval passes and you approve | Envelope, tools, templates, guards |
-| **70h** Voice | Adds speech-to-text and text-to-speech adapters on the server. The transcript is shown for editing before sending. | Same orchestrator and rules |
+| **Local AI in production** | A machine for both models, passed accuracy targets and blind tests, and an approved plan that opens the two draft locks | Checks, templates, approval and Confirm |
+| **70h** Voice | Speech-to-text is built (plan 79). Text-to-speech is not. | Same rules; the transcript is shown for editing before sending |
 | **RAG** (only if clinic FAQ or policy docs exist) | Adds pgvector in the same Supabase database and a read-only `search_clinic_info` tool | Retrieved text never grants tools |
 | **Notifications** | Push and WhatsApp/SMS after a save (not built yet) | A failed send never undoes a save |
 
@@ -331,7 +326,7 @@ The sections below zoom into layers 2–5 above: what each surface does, how one
 |---|---|---|---|
 | **Staff assistant** | admin, receptionist | Read tools and draft a booking, reschedule, or cancel | The draft is sent as an **approval card**. A *different* admin approves it, and the server rechecks the slot and saves through the appointment writer. |
 | **Patient assistant** (plan 70g) | patient, only when `AI_PATIENT_ASSISTANT=1` | Search doctors, check free times, list own visits, draft own booking, move, or cancel | The patient taps **Confirm**, which calls the normal appointment API. No approval card. |
-| **Doctor "Ask AI" summary** (plan 39e) | doctor who cares for that patient | Read-only summary of one patient. No tools. | Never changes anything. The summary is not saved, and each request is audited in `ai_summary_requests`. |
+| **Doctor "Ask AI" summary** (plans 39e, 99) | doctor who cares for that patient | Picks lines of one patient's record. The server shows the original lines. | Never changes anything. The summary is not saved, and each request is audited in `ai_summary_requests`. |
 | Doctor assistant | doctor | Not open yet: returns `403 AI_SURFACE_NOT_AVAILABLE` until plan 70f | — |
 
 ### The pipeline, step by step
@@ -341,64 +336,47 @@ flowchart TD
   U[Typed text or a tapped choice] --> N[1 Normalize<br/>length, control chars, language,<br/>'kal' / 'parso' / '4 baje' → ISO date and time]
   N --> A[2 Caller from JWT<br/>userId, role]
   A --> C[3 Load conversation state<br/>owner check, version check, dedupe]
-  C --> O[4 Ask the model<br/>role's tools + handle table only]
-  O --> D{5 Decision engine<br/>pure code}
-  D -->|read| T[6 Run read tool through<br/>existing services → handles] --> O
-  D -->|retry| O
-  D -->|refuse| R
-  D -->|settle: ask or answer| R
-  D -->|fill: propose_*| V[7 Verify draft against the DB<br/>+ signed draft token]
-  V --> R[8 Reply from server templates<br/>en / hi / hinglish]
-  R --> F[9 App shows answer, question + choices,<br/>or a draft card]
+  C --> S{4 Tap, short answer<br/>or correction?}
+  S -->|yes: server alone| T
+  S -->|no| O[5 Ask the model once<br/>action + quotes]
+  O --> D{6 Check every quote<br/>and the action}
+  D -->|unclear| R
+  D -->|clear| T[7 Look up records<br/>with the caller's own access]
+  T -->|unclear| R
+  T -->|complete| V[8 Verify draft against the DB]
+  V --> R[9 Reply from server templates<br/>en / hi / hinglish]
+  R --> F[App shows answer, question + choices,<br/>or a draft card]
 ```
 
 1. **Normalize** ([`assistant.normalize.ts`](src/modules/ai/assistant.normalize.ts)): checks the text, detects the language, and turns relative dates and times (`kal`, `parso`, `4 baje`, weekdays) into exact clinic-time values. When the normalizer finds a date, it overrides any date from the model.
 2. **Caller**: the user ID and role come from the token.
 3. **Conversation state** ([`conversation.state.ts`](src/modules/ai/conversation.state.ts)): one `ai_conversations` row per user and surface. It holds the step (`idle`, `gathering`, `awaiting_choice`, `draft_ready`), the intent, and the resolved handles. **No raw message text is stored.** A version number blocks out-of-order updates.
-4. **Model call** ([`assistant.service.ts`](src/modules/ai/assistant.service.ts), [`services/llm/turn.ts`](src/services/llm/turn.ts)): the model returns one JSON **decision envelope**, `{ intent, language, entities, next }`, checked by zod ([`assistant.envelope.ts`](src/modules/ai/assistant.envelope.ts)). `next` is `tool`, `clarify`, `answer`, or `out_of_scope`. The envelope has no free-text field, so the model cannot write a sentence the user would read. A bad envelope gets one repair attempt.
-5. **Decision engine** ([`assistant.decision.ts`](src/modules/ai/assistant.decision.ts)): pure functions turn each model step into exactly one action:
-   - `refuse`: out of scope, medical advice, or a tool this role may not use
-   - `read`: an allowed read tool with valid arguments and only handles the server handed out
-   - `fill`: an allowed `propose_*` tool. Its handles fill in the draft.
-   - `retry`: invalid arguments or an unknown handle
-   - `settle`: ask a question or show what's already been found
+4. **Short answers** ([`understanding/`](src/modules/ai/understanding)): taps, answers to an open question, corrections ("4 nahi, 5 baje"), "rehne do" and "haan" are read by the server alone.
+5. **Model call** ([`extraction/`](src/modules/ai/extraction), [`services/llm/turn.ts`](src/services/llm/turn.ts)): the model returns one JSON object: the action, and the words of the message that name the patient, the doctor, the day and the time. It writes no sentence a user would read, and it is asked once.
+6. **Checks**: each quote must be in the message. The server reads the action, day and time itself as well; when the two readings disagree, it asks. Medical questions and emergencies are answered with a fixed text.
+7. **Lookups** ([`tools/`](src/modules/ai/tools)) use the existing patients, doctors, and appointments services, so their own access checks still apply. More than one match, or a name in another spelling, is offered to tap.
+8. **Draft**: the server checks the draft against the database. For staff, it can issue an HMAC **draft token** ([`assistant.draft-token.ts`](src/modules/ai/assistant.draft-token.ts)), tied to the conversation version, valid for 10 minutes, good for one card. **Today no token is issued:** `LOCAL_DRAFTS_CAN_BE_SENT` and `LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED` in [`select.ts`](src/services/llm/select.ts) are `false` until the safety tests pass.
+9. **Reply** ([`assistant.replies.ts`](src/modules/ai/assistant.replies.ts)): text comes only from templates and verified data. The AI never says a change "is done".
 
-   There are at most 4 model rounds per message.
-6. **Tools** ([`tools/`](src/modules/ai/tools)): read tools call the existing patients, doctors, and appointments services, so their own access checks still apply. Results go back to the model as **handles** only.
-7. **Draft**: the server checks the draft against the database. For staff, it also issues an HMAC **draft token** ([`assistant.draft-token.ts`](src/modules/ai/assistant.draft-token.ts)). The token is tied to the conversation version and lasts 10 minutes, and one draft can create only one card.
-8. **Reply** ([`assistant.replies.ts`](src/modules/ai/assistant.replies.ts)): text comes only from templates and verified data. The AI never says a change "is done".
-
-### Tools and roles
-
-| Tool | Type | admin / receptionist | doctor | patient |
-|---|---|---|---|---|
-| `find_patient` | read | ✓ | | |
-| `search_doctors` | read | ✓ | ✓ | ✓ |
-| `check_free_times` | read | ✓ | ✓ | ✓ |
-| `list_appointments` | read (limited to the caller's scope) | ✓ | ✓ | ✓ (own only) |
-| `day_summary` | read | ✓ | ✓ | |
-| `propose_booking` | draft | ✓ | | ✓ |
-| `propose_reschedule` | draft | ✓ | | ✓ |
-| `propose_cancel` | draft | ✓ | | ✓ |
-
-The allow-list is `TOOLS_BY_ROLE` in [`tools/specs.ts`](src/modules/ai/tools/specs.ts). The route guards and the services check access again (defence in depth). **No tool writes to the database.**
+Who may do what doesn't depend on the model: route guards and services check the role and ownership, and patients only ever reach their own visits.
 
 ### What the model can and can't see
 
-- **Handles only:** the model sees short handles such as `P1` (patient), `D1` (doctor), `A1` (appointment), and `S1` (slot). It never sees database IDs. The server maps handles back to real records ([`tools/handles.ts`](src/modules/ai/tools/handles.ts)), and a handle the server didn't hand out is rejected.
-- **Never sent:** phone numbers, emails, dates of birth, addresses, or notes. Patient names go only to front-desk `find_patient` results.
+- **Staff and patients:** the model sees fixed instructions and the message. It never sees database records or IDs. Records get short handles such as `P1` (patient), `D1` (doctor), `A1` (appointment), and `S1` (slot) in the conversation state and the app; the server maps them back ([`tools/handles.ts`](src/modules/ai/tools/handles.ts)) and rejects any it didn't hand out.
+- **Doctor's summary:** numbered lines with the patient's age, gender, medical notes and that doctor's own visits, never names, contact details or IDs. The reply is line numbers.
+- **Nothing leaves the computer:** the model address must be `http://127.0.0.1:<port>` or `http://[::1]:<port>`.
 - **Never logged:** commands, prompts, model replies, names, or phone numbers. Logs hold error codes and counts only.
-- **Keys** (`COHERE_API_KEY`, `HF_TOKEN`) are read in [`config/llm-env.ts`](src/config/llm-env.ts) and never leave the server.
+- **Keys:** none. The local model has no key.
 
 ### Example: staff booking in Hinglish
 
 > Receptionist: *"Ravi ko kal 4 baje Dr Mehta ke saath book karo"*
 
 1. The normalizer resolves `kal` to tomorrow's date and `4 baje` to 16:00, and detects the language as `hinglish`.
-2. The model calls `find_patient("Ravi")`, which returns `P1` and `P2`. The server asks "Which Ravi?" with both as choices.
+2. The model answers: book, patient "Ravi", doctor "Mehta", day "kal", time "4 baje". The server finds two patients called Ravi and asks "Which Ravi?" with both as choices.
 3. The receptionist taps `P1`. A tap is applied directly to the state with no model call.
-4. The model calls `search_doctors("Mehta")` (returns `D1`), then `check_free_times(D1, date)` (returns `S1`, `S2`, and so on), then `propose_booking(P1, D1, S3)`.
-5. The server verifies the draft and replies with a **draft card** and a draft token.
+4. The server finds Dr Mehta (`D1`) and checks that 16:00 is free (`S3`).
+5. The server verifies the draft and replies with a **draft card**. The next two steps need a draft token, which isn't issued while the safety tests haven't passed.
 6. The receptionist taps **Send for approval**. `POST /api/v1/ai/actions` creates a pending card that expires in 30 minutes.
 7. An admin taps **Approve**. `POST /api/v1/ai/actions/:id/approve` rechecks the slot, saves the appointment and the history row, and flips the card to approved, all in one transaction. The live hub then updates both screens.
 
@@ -420,7 +398,7 @@ Mounted only when the assistant is configured. All responses send `Cache-Control
 | `POST` | `/api/v1/ai/actions/:id/approve` | admin, never the sender | Save the change and approve the card |
 | `POST` | `/api/v1/ai/actions/:id/reject` | admin, never the sender | Reject the card, with an optional note |
 | `POST` | `/api/v1/patients/:id/ai-summary` | doctor | Read-only patient summary (plan 39e) |
-| `POST` | `/api/v1/patients/:id/ai-question` | doctor | A question about the patient's record, answered with lines of it (plan 99). Only with `AI_DOCTOR_PROVIDER=local` |
+| `POST` | `/api/v1/patients/:id/ai-question` | doctor | A question about the patient's record (plan 99). **Not registered:** `LOCAL_DOCTOR_QUESTIONS_ENABLED` is `false` until it is validated |
 
 Anyone other than the owner who opens a conversation gets `404`.
 
@@ -431,22 +409,24 @@ Anyone other than the owner who opens a conversation gets `404`.
 | File | Job |
 |---|---|
 | `provider.ts` | The `LlmProvider` interface: `complete(request) → ModelTurn`, plus capability flags (`tools`, `jsonSchema`, `jsonObject`, `thinkingControl`) |
-| `cohere.adapter.ts` | Cohere v2 chat. Uses `json_object` mode, because Cohere's JSON Schema mode rejects parts of the envelope. |
-| `huggingface.adapter.ts` | OpenAI-compatible router or endpoint, pinned to **one** provider. Removes `<think>` blocks. Used only by the eval today. |
-| `turn.ts` | Chooses json_schema or json_object, validates with zod, and makes one repair |
-| `resilience.ts` | 20 s overall deadline. One retry on timeout, network error, 429, or 5xx, after a 300–800 ms jittered wait. Circuit breaker: after 5 failures in 60 s, it returns `503 AI_UNAVAILABLE` for 30 s. |
+| `http.ts`, `local.adapter.ts` | The request to `llama-server`, on this computer only |
+| `turn.ts` | Chooses json_schema or json_object |
+| `one-at-a-time.ts` | One queue for all three kinds of user: one request runs, two may wait |
+| `resilience.ts` | 20 s overall deadline, no retry. Circuit breaker: after 5 failures in 60 s, it returns `503 AI_UNAVAILABLE` for 30 s. |
+| `select.ts` | Builds the shared model once, and holds the three locks |
 
-`AI_PROVIDER` accepts only `cohere`. Switching to another provider (for example a Qwen model on Hugging Face) needs four things: the exact model and provider verified, the eval gates in `docs/09-ai-architecture.md` passed, explicit approval, and a reviewed code change. Without `COHERE_API_KEY`, the AI routes answer `503`.
+`LOCAL_LLM_URL` turns the AI on for staff, patients and doctors. Without it, the AI routes answer `503` and everything else works. The server refuses to start with it in production or with a database that isn't on this computer (unless `LOCAL_LLM_REAL_DATA=1`), or together with `ASR_URL` on a computer with less than 16 GB of memory. Settings of the removed hosted providers are ignored; a start-up line names any that are left.
 
-### Evaluation harness
+Try it: `npm run dev:local-ai` starts the web app, a throwaway database with made-up records and Qwen ([guide](../docs/12-staff-assistant-local.md)).
 
-[`eval/`](eval) holds 300 synthetic cases in English, Hindi, and Hinglish (`eval/datasets/*.jsonl`) against a fixed synthetic clinic. It never touches a database.
+### Evaluation
+
+[`eval/`](eval) measures the local model with made-up data. It never touches the hosted database.
 
 ```bash
-npm run eval:ai                                   # offline oracle: free, no network
-npm run eval:ai -- --lang=hi --limit=5
-COHERE_API_KEY=… npm run eval:ai -- --provider=cohere          # paid run, key in shell only
-npm run hf:verify -- --model=<org/model>:<provider>            # is this model/provider live?
+npm run eval:extraction           # scripted replies: free, no model
+npm run llm:bench -- --set=known  # the real model; needs mains power
+npm run chat:bench                # whole conversations, scripted
 ```
 
 See [`eval/README.md`](eval/README.md) for options and reports.
@@ -458,7 +438,7 @@ See [`eval/README.md`](eval/README.md) for options and reports.
 - Node.js 24.7 or newer. Password hashing uses the built-in `node:crypto` Argon2id API.
 - A Supabase Postgres database and the `agentdesk_app` login role from [`sql/000-app-runtime-role.sql`](sql/000-app-runtime-role.sql).
 - A Resend API key and a verified sender address. The process will not start without them.
-- Optional: `COHERE_API_KEY` for the AI features.
+- Optional: a local model for the AI features (`AgentDesk-AI/LOCAL-LLM.md`).
 
 Install dependencies in this folder (`npm install`). The backend has its own `package-lock.json` (plan 76).
 
@@ -478,12 +458,9 @@ Fill in `.env`. **Never commit it.** Every variable is described in [`.env.examp
 | `RESEND_API_KEY`, `EMAIL_FROM` | Email for password reset and verification |
 | `FRONTEND_URL` | Required in production |
 | `CLINIC_TIMEZONE` | `Asia/Kolkata` |
-| `COHERE_API_KEY`, `COHERE_MODEL` | AI provider (default `command-a-03-2025`). If missing, AI routes return `503`. |
-| `AI_PROVIDER` | `cohere` only |
+| `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL` | The local language model for staff, patients and doctors, development only. Unset: AI routes return `503`. |
 | `AI_PATIENT_ASSISTANT` | `1` opens the patient assistant. Default `0` (`403 AI_SURFACE_NOT_AVAILABLE`). |
-| `AI_PATIENT_PROVIDER` | Which model reads patients' messages: `cohere` (default) or `local`. `local` is for development with made-up data; it is refused in production, with `ASR_URL`, with a database that isn't on this computer, and together with `AI_STAFF_PROVIDER=local`. |
-| `AI_DOCTOR_PROVIDER` | The same for a doctor's Ask AI: `cohere` (default) or `local`, with the same refusals. `local` also opens questions about the patient. Only one of the three can be `local`. |
-| `HF_TOKEN`, `HF_MODEL`, `HF_BASE_URL`, `HF_CAPABILITIES` | Eval and `hf:verify` only. The server doesn't use them. Prefer exporting them in your shell. |
+| `LOCAL_LLM_REAL_DATA` | `1` lets the local model work with a hosted database and in the Docker image, for staff and doctors (plan 101). Refused with `AI_PATIENT_ASSISTANT=1`. Drafts still can't be sent. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Medical-record file storage (optional; set both or neither) |
 | `CORS_ALLOWED_ORIGINS` | **Required.** Browser origins for CORS and the live WebSocket, comma-separated, no path, never `*` |
 | `TRUST_PROXY_HOPS` | Optional, 0–5, default 0. The exact number of reverse proxies in front of the server. 0 ignores `X-Forwarded-For`; too high lets clients choose their own address |
@@ -578,19 +555,18 @@ AI tests cover the decision engine, normalizer, handles, draft tokens, replies, 
 ## Layout
 
 ```
-src/index.ts              start-up: env, database pool, AI provider, sweepers, HTTP server
+src/index.ts              start-up: env, database pool, local AI, sweepers, HTTP server
 src/app.ts                middleware order and route mounting
 src/server.ts             HTTP + live WebSocket server, graceful shutdown
-src/config/               env rules (env.ts, llm-env.ts), Postgres pool, schema check
+src/config/               env rules (env.ts, ai-env.ts, local-llm-env.ts), Postgres pool, schema check
 src/middleware/           authenticate (JWT), protect (role + zod), validate
 src/common/               CORS list, error handling, response envelope, shared schemas
 src/models/               Drizzle tables
 src/modules/<feature>/    routes → controller → service → repository
 src/modules/ai/           assistant (normalize, envelope, decision, flow, replies),
                           approval cards (actions.*), retention, patient summary, tools/
-src/services/llm/         LlmProvider interface, Cohere and Hugging Face adapters, resilience
-src/services/cohere.ts    Cohere transport (also used by the doctor summary)
-eval/                     AI evaluation harness and datasets
+src/services/llm/         local model: adapter, queue, resilience, locks
+eval/                     AI evaluation and made-up data
 sql/                      migrations 000–011 and dev seed scripts
 test/                     node:test suites, fakes in test/helpers
 ```

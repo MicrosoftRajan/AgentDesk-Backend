@@ -4,7 +4,7 @@ import { aiSummaryRequests, type AiSummaryStatus } from "../../models";
 
 /* Plan 39e: one audit row per summary request (sql/006). No summary text, notes or visit details. */
 export interface SummaryAuditRepository {
-  /* Inserted after authorization passes, before Cohere is called. Returns the row id. */
+  /* Inserted after authorization passes, before the model is asked. Returns the row id. */
   start(entry: { requestedBy: string; patientId: string; model: string }): Promise<string>;
   /* Records the outcome. */
   finish(id: string, status: Exclude<AiSummaryStatus, "requested">, at: Date): Promise<void>;

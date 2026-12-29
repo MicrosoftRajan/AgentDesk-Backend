@@ -1,5 +1,5 @@
-/* Plan 99 steps 1 to 4: masking, the record as lines, what the server says itself, the number check for Cohere,
-and the local summary whatever the model replies. */
+/* Plan 99 steps 1 to 4: masking, the record as lines, what the server says itself, and
+the local summary whatever the model replies. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { noteLines, roughTokens, splitNotes, withinBudget, allLines } from "../src/modules/ai/doctor/lines";
@@ -7,7 +7,7 @@ import { maskPersonal } from "../src/modules/ai/doctor/mask";
 import { SUMMARY_PROMPT, QUESTION_PROMPT } from "../src/modules/ai/doctor/prompts";
 import { gapItems, prescriptionItems, reportItems, type DoctorRecord } from "../src/modules/ai/doctor/record";
 import { localSections, sortNotes } from "../src/modules/ai/doctor/summary.contract";
-import { buildSummaryInput, parseSummaryOutput, summaryUserMessage, SUMMARY_SECTIONS, SUMMARY_SYSTEM_PROMPT, withRecordItems } from "../src/modules/ai/patient-summary";
+import { SUMMARY_SECTIONS } from "../src/modules/ai/patient-summary";
 import { isLlmError } from "../src/services/llm/provider";
 import { FakeLlmProvider } from "./helpers/fake-llm-provider";
 
@@ -76,7 +76,7 @@ describe("what the server says about the record", () => {
   it("lists saved prescriptions and uploaded files, and never says they aren't recorded", () => {
     assert.deepEqual(texts(prescriptionItems(record())), ["10 Jun 2026: Metformin, 500 mg, twice a day, 30 days, after food"]);
     assert.deepEqual(texts(reportItems(record())), ["Uploaded blood test: HbA1c (8 Jun 2026). The file wasn't read."]);
-    assert.doesNotMatch(JSON.stringify([gapItems(record()), SUMMARY_SYSTEM_PROMPT, buildSummaryInput(record()).input]), /aren't recorded in AgentDesk|notRecorded/);
+    assert.doesNotMatch(JSON.stringify([gapItems(record()), SUMMARY_PROMPT]), /aren't recorded in AgentDesk|notRecorded/);
   });
   it("says how many are not listed", () => {
     const more = record({ prescriptions: { ...record().prescriptions, total: 12 }, reports: { ...record().reports, total: 2 } });
@@ -93,32 +93,13 @@ describe("what the server says about the record", () => {
   });
 });
 
-describe("the Cohere summary", () => {
-  it("gets no prescription, report title, name or contact detail", () => {
-    const sent = SUMMARY_SYSTEM_PROMPT + summaryUserMessage(buildSummaryInput(record({ medicalNotes: "Asha Verma (9800000001) has asthma", visits: [{ date: "2026-06-10", startTime: "10:00", status: "completed", reason: "Asha: cough, asha@example.com" }] })).input);
-    assert.doesNotMatch(sent, /Metformin|HbA1c|Asha|Verma|98000|example\.com/);
-  });
-  const check = (text: string, sources: string[]) => {
-    const { labels } = buildSummaryInput(record());
-    const r = parseSummaryOutput(JSON.stringify({ medicalHistory: [{ text, sources }] }), labels, 36);
-    return r.dropped === 0 && r.sections.medicalHistory.length === 1;
-  };
-  it("drops a number that isn't in the cited source", () => {
-    for (const [text, sources] of [["Diabetes since 2015.", ["NOTES"]], ["BP was 180/90.", ["NOTES"]], ["Takes 500 mg.", ["NOTES"]], ["Diabetes since 2019.", ["V1"]], ["शुगर २०१५ से", ["NOTES"]]] as const) assert.equal(check(text, [...sources]), false, text);
-  });
-  it("keeps correct ones, however a date or time is written", () => {
-    for (const [text, sources] of [["Diabetes since 2019.", ["NOTES"]], ["BP was 150/90.", ["NOTES"]], ["Reviewed on 10 June 2026 at 3 PM.", ["V1"]], ["The 36-year-old has diabetes.", ["NOTES"]], ["2 visits with this doctor.", ["V1", "V2"]], ["शुगर २०१९ से", ["NOTES"]]] as const) assert.equal(check(text, [...sources]), true, text);
-  });
-  it("an empty section never looks like nothing is recorded, and left-out statements are counted", () => {
-    const empty = parseSummaryOutput(JSON.stringify({ medicalHistory: [{ text: "Asthma since 1999.", sources: ["NOTES"] }] }), buildSummaryInput(record()).labels, 36);
-    const s = withRecordItems(record(), empty);
-    for (const section of SUMMARY_SECTIONS) assert.ok(s[section].length > 0, section);
-    assert.match(texts(s.missingOrConflicting).join(" "), /1 AI statement was left out/);
-    assert.deepEqual(withRecordItems(record({ medicalNotes: null }), empty).medicalHistory, []);
-  });
-});
-
 describe("the local summary", () => {
+  it("an empty section never looks like nothing is recorded; without notes the history stays empty and a gap says why", () => {
+    const sections = (r: DoctorRecord) => localSections(r, noteLines(r), { observations: new Set(), unsorted: 0 });
+    const all = sections(record());
+    for (const section of SUMMARY_SECTIONS) assert.ok(all[section].length > 0, section);
+    assert.match(texts(sections(record({ medicalNotes: null })).missingOrConflicting).join(" "), /No medical notes are recorded/);
+  });
   const ask = async (reply: unknown, r = record()) => {
     const provider = new FakeLlmProvider([{ kind: "json", value: reply }]);
     const lines = noteLines(r);

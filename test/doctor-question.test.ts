@@ -8,11 +8,12 @@ import { createApp } from "../src/app";
 import type { AiSummaryStatus } from "../src/models/ai-summary-requests";
 import type { UserRole } from "../src/models/enums";
 import { answerQuestion, refuse } from "../src/modules/ai/doctor/question.contract";
-import { refusalFor, type Refusal } from "../src/modules/ai/doctor/question.rules";
+import { refusalFor, type Refusal, wantsPrescriptions } from "../src/modules/ai/doctor/question.rules";
 import type { DoctorRecord } from "../src/modules/ai/doctor/record";
 import type { ModelTurn } from "../src/services/llm/provider";
 import { signAccessToken } from "../src/utils/jwt";
 import { FakeAuthRepository } from "./helpers/fake-auth-repository";
+import { LOCAL_DOCTOR_QUESTIONS_ENABLED } from "../src/services/llm/select";
 import { FakeLlmProvider, type Step } from "./helpers/fake-llm-provider";
 import { FakeMedicalRecordsRepository } from "./helpers/fake-medical-records-repository";
 import { FakePatientsRepository } from "./helpers/fake-patients-repository";
@@ -106,10 +107,10 @@ const PAT_B = "1b000000-0000-4000-8000-000000000002";
 describe("the doctor's routes on the local model", () => {
   const audit: Array<{ patientId: string; model: string; status: AiSummaryStatus }> = [];
   let model: FakeLlmProvider;
-  let cohere = 0;
   let base = "";
   let server: ReturnType<ReturnType<typeof createApp>["listen"]>;
   let localOn = true;
+  let questionsOn = true;
   const tokens = {} as Record<UserRole | "kumar", string>;
 
   const start = async () => {
@@ -131,7 +132,7 @@ describe("the doctor's routes on the local model", () => {
         repo, clock: () => NOW, timeZone: "Asia/Kolkata",
         summary: {
           audit: { start: async (e) => String(audit.push({ patientId: e.patientId, model: e.model, status: "requested" }) - 1), finish: async (id, status) => void (audit[Number(id)]!.status = status) },
-          summarizer: { model: "cohere", summarize: async () => { cohere++; return "{}"; } }, model: "cohere", clock: () => NOW,
+          questions: questionsOn, clock: () => NOW,
           local: localOn ? { provider: model, maxTokens: 400, temperature: 0 } : undefined, prescriptions, reports: new FakeMedicalRecordsRepository(),
         },
       },
@@ -154,20 +155,19 @@ describe("the doctor's routes on the local model", () => {
   beforeEach(async () => {
     if (server?.listening) await stop();
     audit.length = 0;
-    cohere = 0;
     localOn = true;
+    questionsOn = true;
     await start();
   });
   after(stop);
 
-  it("summary: only this doctor's data, never Cohere, and questions are offered", async () => {
+  it("summary: only this doctor's data, and questions are offered", async () => {
     model.push({ kind: "json", value: { observations: [] } });
     const r = await call(`${PAT_A}/ai-summary`);
     assert.equal(r.status, 200);
     assert.equal(r.json.data.questions, true);
     assert.match(r.text, /Allergic to penicillin.*Metformin/s);
     assert.doesNotMatch(r.text, /Kumarcillin|Reason 2|Binamycin/);
-    assert.equal(cohere, 0);
     assert.deepEqual(audit, [{ patientId: PAT_A, model: "fake-model doctor-summary-1", status: "ok" }]);
   });
   it("another doctor's patient is 404 on both routes: no model, no audit, no word about them", async () => {
@@ -175,7 +175,7 @@ describe("the doctor's routes on the local model", () => {
       assert.deepEqual([r.status, r.json.error.code], [404, "PATIENT_NOT_FOUND"]);
       assert.doesNotMatch(r.text, /Secret|Bina/);
     }
-    assert.deepEqual([model.calls, cohere, audit.length], [0, 0, 0]);
+    assert.deepEqual([model.calls, audit.length], [0, 0]);
   });
   it("question: two doctors with the same patient each get only their own prescriptions", async () => {
     for (const [token, mine, theirs] of [[tokens.doctor, /Metformin/, /Kumarcillin/], [tokens.kumar, /Kumarcillin/, /Metformin/]] as const) {
@@ -197,7 +197,7 @@ describe("the doctor's routes on the local model", () => {
     const r = await call(`${PAT_A}/ai-question`, { question: "Can I give her amoxicillin?" });
     assert.deepEqual([r.status, r.json.data.answer.kind, r.json.data.answer.items, model.calls, audit.length], [200, "refused", [], 0, 0]);
   });
-  it("busy, slow, stopped or nonsense: one attempt, 502, nothing sent to Cohere, and only a code in the logs", async () => {
+  it("busy, slow, stopped or nonsense: one attempt, 502, and only a code in the logs", async () => {
     const logged: string[] = [];
     mock.method(console, "error", (...a: unknown[]) => void logged.push(a.join(" ")));
     const steps: Step[] = [{ error: "busy" }, { error: "timeout" }, { error: "network" }, { error: "circuit_open" }, { error: "truncated" }, { kind: "json", value: "She has cancer" }];
@@ -208,7 +208,6 @@ describe("the doctor's routes on the local model", () => {
       assert.deepEqual([r.status, r.json.error.code, model.calls - n], [502, code, 1]);
     }
     mock.restoreAll();
-    assert.equal(cohere, 0);
     assert.ok(audit.every((a) => a.status === "failed"));
     assert.doesNotMatch(logged.join("\n"), /penicillin|Asha|cancer|1a000000/i);
     assert.match(logged.join("\n"), /local model failed: busy/);
@@ -219,12 +218,30 @@ describe("the doctor's routes on the local model", () => {
     model.push({ kind: "json", value: { observations: [] } });
     assert.equal((await call(`${PAT_A}/ai-summary`)).status, 200);
   });
-  it("with Cohere: no questions, and the summary says so", async () => {
+  it("without a model both answer 503", async () => {
     await stop();
     localOn = false;
     await start();
-    assert.deepEqual((await call(`${PAT_A}/ai-question`, { question: "Any allergies?" })).status, 503);
+    for (const [path, body] of [["ai-question", { question: "Any allergies?" }], ["ai-summary", undefined]] as const) assert.equal((await call(`${PAT_A}/${path}`, body)).status, 503);
+    assert.equal(model.calls, 0);
+  });
+  it("switched off, as on the server today: the route isn't there, and the summary says so (plan 100)", async () => {
+    assert.equal(LOCAL_DOCTOR_QUESTIONS_ENABLED, false);
+    await stop();
+    questionsOn = false;
+    await start();
+    assert.equal((await call(`${PAT_A}/ai-question`, { question: "Any allergies?" })).status, 404);
+    model.push({ kind: "json", value: { observations: [] } });
     const r = await call(`${PAT_A}/ai-summary`);
-    assert.deepEqual([r.status, r.json.data.questions, cohere, model.calls], [200, false, 1, 0]);
+    assert.deepEqual([r.status, r.json.data.questions, model.calls], [200, false, 1]);
+  });
+});
+
+describe("prescriptions and allergy questions (plan 100)", () => {
+  it("a plain allergy question isn't about what was prescribed", () => {
+    for (const q of ["Any drug allergies?", "Is he allergic to any medicine?", "Has she had a reaction to a drug?", "Koi dawai se allergy hai?", "किसी दवा से एलर्जी है?"]) assert.equal(wantsPrescriptions(q), false, q);
+  });
+  it("prescriptions stay when the question is also about them, and for every medicine question", () => {
+    for (const q of ["Is she allergic to anything I prescribed?", "Any reaction to the drugs he takes?", "Reaction to the medicine given last time?", "Jo dawai likhi thi usse allergy hai?", "जो दवा लिखी थी उससे एलर्जी है?", "Which medicines?", "What dose?", "Kaunsi dawai?"]) assert.equal(wantsPrescriptions(q), true, q);
   });
 });

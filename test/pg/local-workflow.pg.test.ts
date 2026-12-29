@@ -36,7 +36,6 @@ const caller = {
 describe("the local assistant's whole workflow on PostgreSQL (plan 95)", { skip: URL_ ? false : "set TEST_DATABASE_URL to a local throwaway server" }, () => {
   let pg: TestDatabase;
   let model: FakeLlmProvider;
-  let cohere: FakeLlmProvider;
   const q = async (text: string) => (await pg.admin(text)).rows;
   const codeIs = (code: string) => (e: unknown) => e instanceof AppError && e.code === code;
 
@@ -54,9 +53,8 @@ describe("the local assistant's whole workflow on PostgreSQL (plan 95)", { skip:
       readerFor: (c: Caller) => createServiceClinicReader({ caller: c, ...services, clock, timeZone: TZ }),
     };
     model = new FakeLlmProvider();
-    cohere = new FakeLlmProvider();
     return {
-      assistant: createAssistantService({ ...common, provider: cohere, log: () => {}, staffExtraction: { provider: model, breaker: { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeSent } }),
+      assistant: createAssistantService({ ...common, log: () => {}, staffExtraction: { provider: model, breaker: { state: "closed" }, maxTokens: 400, temperature: 0, draftsCanBeSent } }),
       actions: createActionsService({ ...common, actions: createDrizzleActionsRepository(db), appointmentsRepo }),
     };
   }
@@ -103,7 +101,7 @@ describe("the local assistant's whole workflow on PostgreSQL (plan 95)", { skip:
     const added = (await visits()).filter((v) => v.date === MON);
     assert.deepEqual(added.map((v) => [v.patient_id, v.doctor_id, v.time.slice(0, 5), v.status]), [[IDS.patients.a, IDS.doctors.rao, "12:00", "scheduled"]]);
     assert.deepEqual(await history(), [{ action_type: "book", performed_by: IDS.users.reception, approved_by: IDS.users.admin }]);
-    assert.deepEqual([model.calls, cohere.calls], [1, 0]);
+    assert.deepEqual([model.calls], [1]);
   });
   it("moving, with the new day corrected: one visit is replaced, none is added", async () => {
     const c = await talk({ intent: "RESCHEDULE_APPOINTMENT", patientName: "Asha", originalDate: "Friday", newDate: "Monday", newTime: "11 am" }, ["Move Asha's visit from Friday to Monday at 11 am", "Monday nahi, Tuesday"]);
@@ -130,12 +128,14 @@ describe("the local assistant's whole workflow on PostgreSQL (plan 95)", { skip:
     const [row] = await q(`select step, intent, state from public.ai_conversations where id = '${c.id}'`);
     assert.deepEqual([row.step, row.intent, row.state.draft, row.state.entities, row.state.path], ["idle", null, undefined, {}, "local"]);
   });
-  it("two messages at the same moment: one is answered, the other is told to reload", async () => {
+  /* On one server the second is stopped before it reaches the model (plan 100); on two, the database decides. */
+  for (const [where, other, code] of [["on one server: one is answered, the other has to wait", () => s, "MESSAGE_IN_PROGRESS"], ["on two servers: one is answered, the other is told to reload", () => build(), "CONVERSATION_STALE"]] as const)
+  it(`two messages at the same moment, ${where}`, async () => {
     model.push(says({ intent: "BOOK_APPOINTMENT", patientName: "Asha", doctorName: "Dr Rao", newDate: "Monday" }));
     const c = await s.assistant.createConversation(caller.reception, { surface: "staff" });
     const first = await s.assistant.sendMessage(caller.reception, c.id, { clientMessageId: randomUUID(), version: c.version, text: "Book Asha with Dr Rao on Monday" });
-    const both = await Promise.allSettled(["11 am", "12 pm"].map((text) => s.assistant.sendMessage(caller.reception, c.id, { clientMessageId: randomUUID(), version: first.version, text })));
-    assert.deepEqual(both.map((r) => (r.status === "fulfilled" ? "ok" : (r.reason as AppError).code)).sort(), ["CONVERSATION_STALE", "ok"]);
+    const both = await Promise.allSettled([{ on: s, text: "11 am" }, { on: other(), text: "12 pm" }].map(({ on, text }) => on.assistant.sendMessage(caller.reception, c.id, { clientMessageId: randomUUID(), version: first.version, text })));
+    assert.deepEqual(both.map((r) => (r.status === "fulfilled" ? "ok" : (r.reason as AppError).code)).sort(), [code, "ok"]);
   });
   it("another person can't read or continue it, and no name or message is stored", async () => {
     const c = await talk({ intent: "BOOK_APPOINTMENT", patientName: "Asha", doctorName: "Dr Rao", newDate: "Monday" }, ["Book Asha with Dr Rao on Monday", "Asha nahi, Bina"]);

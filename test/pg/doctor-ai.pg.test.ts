@@ -29,7 +29,7 @@ describe("the doctor's AI on PostgreSQL (plan 99)", { skip: URL_ ? false : "set 
     const deps = {
       patients: createPatientsService({ repo: createDrizzlePatientsRepository(db), clock, timeZone: "Asia/Kolkata" }),
       prescriptions: createDrizzlePrescriptionsRepository(db), reports: createDrizzleMedicalRecordsRepository(db),
-      audit: createDrizzleSummaryAuditRepository(db), summarizer: undefined, model: "none", clock, local: { provider: model, maxTokens: 400, temperature: 0 },
+      audit: createDrizzleSummaryAuditRepository(db), questions: true, clock, local: { provider: model, maxTokens: 400, temperature: 0 },
     };
     return { deps, summary: createPatientSummaryService(deps), questions: createDoctorQuestionService(deps) };
   };

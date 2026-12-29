@@ -1,5 +1,5 @@
 /* Plan 88: a llama-server (llama.cpp) on this computer, behind the LlmProvider interface. Server only.
-The running server uses it only with AI_STAFF_PROVIDER=local (plan 91); Cohere is the default.
+Since plan 100 it is the only language model.
 
 It carries one request and reads one reply. What the reply means is not its business.
 - One call per request: no retry, no repair, no other provider.
@@ -9,23 +9,42 @@ It carries one request and reads one reply. What the reply means is not its busi
   cleaned up. Reasoning and the server's own model name (it can be a file path) are dropped.
 - Logs carry `[llm] local failed: <code>` and nothing else.
 
-postJson (http.ts) isn't used: it follows redirects, has no size limit and always sends a token. */
+No key is needed or sent. */
 import { abortCode, failWith, type FetchLike } from "./http";
-import { buildHfBody } from "./huggingface.adapter";
-import type { Capabilities, LlmProvider, LlmRequest, LlmResult, LlmUsage } from "./provider";
+import type { Capabilities, LlmMessage, LlmProvider, LlmRequest, LlmResult, LlmUsage } from "./provider";
 
 const PROVIDER = "local";
 /* An extraction is under 2 KB; the rest is room for llama-server's own fields. */
 export const LOCAL_REPLY_MAX_BYTES = 65_536;
 
-export type LocalLlmSettings = { baseUrl: string; model: string; caps: Capabilities; timeoutMs: number };
+export const LOCAL_HEALTH_TIMEOUT_MS = 2_500;
+
+/* Plan 101: how the backend's container reaches this same computer. The only other address there is, and only
+accepted when the settings ask for it (LOCAL_LLM_REAL_DATA=1). */
+export const DOCKER_HOST_URL = "http://host.docker.internal:8080";
+
+export type LocalLlmSettings = { baseUrl: string; model: string; caps: Capabilities; timeoutMs: number; fromDocker?: boolean };
 
 /* Why this address can't be used, or null when it can. Never repeats the address. */
-export function localUrlProblem(baseUrl: string): string | null {
+export function localUrlProblem(baseUrl: string, fromDocker = false): string | null {
+  if (fromDocker && baseUrl === DOCKER_HOST_URL) return null;
   const problem = "LOCAL_LLM_URL must be http://127.0.0.1:<port> or http://[::1]:<port>, with nothing after the port";
   /* Checked as written, so no second spelling of an address has to be understood. */
   const port = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):(\d{1,5})\/?$/.exec(baseUrl)?.[1];
   return port !== undefined && Number(port) >= 1 && Number(port) <= 65_535 ? null : problem;
+}
+
+/* Plan 100: is the model loaded? llama-server answers 200 only then (503 while loading), also while it works on a
+request. Never throws, follows no redirect and reads no body. */
+export async function localHealth(baseUrl: string, fetchImpl: FetchLike = fetch, fromDocker = false): Promise<boolean> {
+  if (localUrlProblem(baseUrl, fromDocker)) return false;
+  try {
+    const res = await fetchImpl(`${baseUrl.replace(/\/$/, "")}/health`, { redirect: "manual", signal: AbortSignal.timeout(LOCAL_HEALTH_TIMEOUT_MS) });
+    await res.body?.cancel().catch(() => undefined);
+    return res.status === 200;
+  } catch {
+    return false;
+  }
 }
 
 async function readCapped(res: Response, signal: AbortSignal): Promise<string> {
@@ -73,8 +92,42 @@ function usageOf(usage: unknown): LlmUsage | null {
   return count(input) && count(output) ? { inputTokens: input, outputTokens: output } : null;
 }
 
+function toOpenAiMessage(m: LlmMessage): Record<string, unknown> {
+  if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
+  if (m.role === "assistant" && "toolCalls" in m) {
+    return {
+      role: "assistant",
+      content: null,
+      tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) } })),
+    };
+  }
+  return { role: m.role, content: m.content };
+}
+
+/* The OpenAI-style body, which llama-server accepts. */
+export function buildChatBody(model: string, caps: Capabilities, req: LlmRequest): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model,
+    messages: [{ role: "system", content: req.system }, ...req.messages.map(toOpenAiMessage)],
+    temperature: req.temperature,
+    max_tokens: req.maxTokens,
+    stream: false,
+  };
+  const mode = req.mode;
+  if (mode.kind === "tools") {
+    body.tools = mode.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
+    body.tool_choice = mode.required ? "required" : "auto";
+  } else if (mode.kind === "json_schema") {
+    body.response_format = { type: "json_schema", json_schema: { name: mode.name, schema: mode.schema, strict: mode.strict ?? false } };
+  } else {
+    body.response_format = { type: "json_object" };
+  }
+  if (caps.thinkingControl) body.chat_template_kwargs = { enable_thinking: false };
+  return body;
+}
+
 export function createLocalProvider(settings: LocalLlmSettings, fetchImpl: FetchLike = fetch): LlmProvider {
-  const problem = localUrlProblem(settings.baseUrl);
+  const problem = localUrlProblem(settings.baseUrl, settings.fromDocker);
   if (problem) throw new Error(problem);
   const url = `${settings.baseUrl.replace(/\/$/, "")}/v1/chat/completions`;
   const caps: Capabilities = { ...settings.caps, tools: false };
@@ -95,8 +148,7 @@ export function createLocalProvider(settings: LocalLlmSettings, fetchImpl: Fetch
         res = await fetchImpl(url, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
-          /* The OpenAI-style body. llama-server accepts the same shape. */
-          body: JSON.stringify(buildHfBody(settings.model, caps, req)),
+          body: JSON.stringify(buildChatBody(settings.model, caps, req)),
           redirect: "manual",
           signal,
         });

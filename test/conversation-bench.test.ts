@@ -7,30 +7,25 @@ import { describe, it } from "node:test";
 import { loadConversations } from "../eval/conversations/case";
 import { ScriptedModel } from "../eval/conversations/run-conversation";
 import { GATES } from "../eval/conversations/score";
-import { withBudget } from "../eval/run";
 import { extractionSchema } from "../src/modules/ai/extraction/extraction.schema";
-import type { LlmProvider } from "../src/services/llm/provider";
 import { COLUMNS, convert, template } from "../scripts/blind-conversations";
-import { noticeStop, parseArgs, partsOf, print, refusal, runAll, watch } from "../scripts/conversation-bench";
+import { parseArgs, partsOf, print, refusal, runAll, watch } from "../scripts/conversation-bench";
 import { SPOKEN, heardKeys } from "../scripts/voice-e2e";
 import { englishBlindIsClean } from "../scripts/blind-gate";
 import { FROZEN_FILE } from "../scripts/llm-bench";
 
 const cases = loadConversations("dev").slice(0, 12);
-const req = { system: "s", messages: [], maxTokens: 10, temperature: 0, signal: AbortSignal.timeout(1000) } as never;
 
 describe("the comparison tool (plan 95)", () => {
-  it("is free by default, and refuses the paid and the early run", () => {
+  it("is free by default, and refuses the early run", () => {
     assert.equal(parseArgs([]).provider, "script");
-    const facts = { cohereKey: true, blindSet: false };
+    const facts = { blindSet: false };
     assert.equal(refusal(parseArgs([]), facts), null);
     assert.match(refusal(parseArgs(["--provider=local"]), facts)!, /blind set/);
     // The approved early look covers the development set only.
     assert.equal(refusal(parseArgs(["--provider=local", "--before-blind"]), facts), null);
     for (const set of ["holdout", "blind", "blind-en"]) assert.match(refusal(parseArgs(["--provider=local", "--before-blind", `--set=${set}`]), facts)!, /blind set/);
-    assert.match(refusal(parseArgs(["--provider=cohere"]), facts)!, /approval/);
-    assert.match(refusal(parseArgs(["--provider=cohere", "--approve-paid"]), { ...facts, cohereKey: false })!, /COHERE_API_KEY/);
-    for (const bad of ["--set=final", "--max-cost-usd=0", "--max-cost-usd=1000", "--force"]) assert.throws(() => parseArgs([bad]));
+    for (const bad of ["--set=final", "--provider=cohere", "--approve-paid", "--force"]) assert.throws(() => parseArgs([bad]));
   });
   it("judges a good and a useless model on the same scale, and prints no message", async () => {
     const good = await runAll(cases, {}, undefined);
@@ -44,19 +39,6 @@ describe("the comparison tool (plan 95)", () => {
     assert.doesNotMatch(lines.join("\n"), /rohan|kavya|dr rao/i);
     assert.equal(GATES[1]![1](bad), false);
     assert.equal(GATES[1]![1](good), null); // not measured is not passed
-  });
-  it("plays the same conversations through Cohere's path, without the network", async () => {
-    const model = new ScriptedModel(); // its replies aren't Cohere's format, so nothing may come of them
-    const s = await runAll(cases, { provider: "cohere", cohereModel: model }, undefined);
-    assert.deepEqual([s.unsafe.length, s.completed, model.calls > 0], [0, 0, true]);
-  });
-  it("notices a reached spending cap, although the assistant answers politely", async () => {
-    const budget = withBudget(new ScriptedModel() as LlmProvider, { kind: "tokens", price: { input: 1, output: 1, source: "test" } }, { maxCalls: 1, maxCostUsd: 1 });
-    const capped = noticeStop(budget.provider);
-    await capped.provider.complete(req);
-    assert.equal(capped.stopped(), false);
-    await assert.rejects(capped.provider.complete(req));
-    assert.equal(capped.stopped(), true);
   });
 });
 

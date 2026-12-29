@@ -1,9 +1,7 @@
 /* Plan 96: what `npm run dev:local-ai` hands to each part, without starting anything. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseDoctorProviderEnv } from "../src/config/doctor-provider-env";
-import { parsePatientProviderEnv } from "../src/config/patient-provider-env";
-import { parseStaffProviderEnv } from "../src/config/staff-provider-env";
+import { parseAiEnv, removedAiSettings } from "../src/config/ai-env";
 import { backendEnv, blockers, webEnv } from "../scripts/dev-local-ai";
 import { doctorSeedSql, openDays, seedSql } from "../scripts/dev-local-ai-seed";
 
@@ -20,17 +18,16 @@ describe("the local AI setup (plan 96)", () => {
     assert.doesNotMatch(JSON.stringify([env, webEnv(shell)]), /secret|hosted\.example|supabase/);
     assert.equal(new URL(env.DATABASE_URL!).hostname, "127.0.0.1");
   });
-  it("passes the server's own check for the local model", () => assert.equal(parseStaffProviderEnv(backendEnv(shell, db)).provider, "local"));
-  it("--patient: the model serves patients and not staff (plan 98)", () => {
-    const env = backendEnv(shell, db, "patient");
-    assert.deepEqual([parsePatientProviderEnv(env).provider, parseStaffProviderEnv(env).provider, env.AI_PATIENT_ASSISTANT, "COHERE_API_KEY" in env, "ASR_URL" in env], ["local", "cohere", "1", false, false]);
-    assert.equal(parsePatientProviderEnv(backendEnv(shell, db)).provider, "cohere");
+  it("passes the server's own check for the local model", () => assert.ok(parseAiEnv(backendEnv(shell, db)).local));
+  for (const mode of ["patient", "doctor", "all"] as const)
+    it(`--${mode}: the one local model, and nothing left of a hosted one (plan 100)`, () => {
+      const env = backendEnv({ ...shell, AI_STAFF_PROVIDER: "cohere", HF_TOKEN: "secret" }, db, mode);
+      assert.ok(parseAiEnv(env).local);
+      assert.deepEqual([removedAiSettings(env), "ASR_URL" in env, env.AI_PATIENT_ASSISTANT], [null, false, mode === "doctor" ? undefined : "1"]);
+    });
+  it("the made-up patient and visits are there", () => {
     assert.equal(webEnv(shell, true).EXPO_PUBLIC_PATIENT_AI, "1");
     assert.match(seedSql("h", new Date("2026-11-26T06:00:00Z")), /'kavya@agentdesk\.test'[\s\S]*'Kavya Menon', 'patient'/);
-  });
-  it("--doctor: the model serves doctors only (plan 99)", () => {
-    const env = backendEnv(shell, db, "doctor");
-    assert.deepEqual([parseDoctorProviderEnv(env).provider, parseStaffProviderEnv(env).provider, parsePatientProviderEnv(env).provider, "COHERE_API_KEY" in env], ["local", "cohere", "cohere", false]);
     assert.match(doctorSeedSql(new Date("2026-11-26T06:00:00Z")), /'2026-10-17', '10:00', '10:30', 'completed', 'Palpitations'/);
   });
   it("shows the live assistant, never sample data", () => {

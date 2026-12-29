@@ -2,10 +2,11 @@
 
   npm run dev:local-ai                  then open http://localhost:8081; Ctrl-C stops everything
   npm run dev:local-ai -- --patient     the patient assistant instead (plan 98); staff have no Ask AI then
-  npm run dev:local-ai -- --doctor      a doctor's summary and questions instead (plan 99)
+  npm run dev:local-ai -- --doctor      a doctor's summary instead (plan 99)
+  npm run dev:local-ai -- --all         all three at once, sharing the one model (plan 100)
 
 Starts a throwaway PostgreSQL with made-up records, llama-server, the backend and the web app, all on
-this computer. The backend gets only the settings listed in backendEnv: no Cohere, no Supabase, no
+this computer. The backend gets only the settings listed in backendEnv: no Supabase, no
 speech-to-text, and backend/.env isn't read. Drafts from the local model still can't be sent or confirmed. */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -26,11 +27,11 @@ export const API = "http://localhost:3000";
 export const WEB = "http://localhost:8081";
 
 type Env = Record<string, string>;
-/* Only what a program needs to run. Nothing else from the shell gets through, a Cohere key included. */
+/* Only what a program needs to run. Nothing else from the shell gets through, a key included. */
 export const baseEnv = (shell: NodeJS.ProcessEnv): Env => ({ PATH: shell.PATH ?? "/usr/bin:/bin", HOME: shell.HOME ?? "/", TMPDIR: shell.TMPDIR ?? "/tmp", LC_ALL: "en_US.UTF-8" });
 
-export type Mode = "staff" | "patient" | "doctor";
-/* The local model serves one of the three: the server refuses to start with more. */
+export type Mode = "staff" | "patient" | "doctor" | "all";
+const serves = (mode: Mode, who: Mode) => mode === who || mode === "all";
 export const backendEnv = (shell: NodeJS.ProcessEnv, db: { port: number; password: string; caPath: string }, mode: Mode = "staff"): Env => ({
   ...baseEnv(shell),
   PORT: "3000",
@@ -40,7 +41,7 @@ export const backendEnv = (shell: NodeJS.ProcessEnv, db: { port: number; passwor
   RESEND_API_KEY: "re_local_no_email", // required by the server, but not a real key: no email is delivered
   EMAIL_FROM: "AgentDesk <no-reply@agentdesk.test>",
   CORS_ALLOWED_ORIGINS: `${WEB},http://127.0.0.1:8081`,
-  ...(mode === "patient" ? { AI_PATIENT_PROVIDER: "local", AI_PATIENT_ASSISTANT: "1" } : mode === "doctor" ? { AI_DOCTOR_PROVIDER: "local" } : { AI_STAFF_PROVIDER: "local" }),
+  ...(serves(mode, "patient") ? { AI_PATIENT_ASSISTANT: "1" } : {}),
   LOCAL_LLM_URL: LLM_URL,
   LOCAL_LLM_MODEL: "qwen3-4b",
   LOCAL_LLM_CAPABILITIES: "json_schema,json_object,thinking_control",
@@ -97,9 +98,9 @@ async function stopGroup(c: ChildProcess, signal: NodeJS.Signals) {
 
 async function main() {
   const options = process.argv.slice(2);
-  if (options.length > 1 || !["--patient", "--doctor"].includes(options[0] ?? "--patient")) throw new Error("the only options are --patient and --doctor, one at a time");
-  const mode: Mode = options[0] === "--doctor" ? "doctor" : options[0] === "--patient" ? "patient" : "staff";
-  const patients = mode === "patient";
+  if (options.length > 1 || !["--patient", "--doctor", "--all"].includes(options[0] ?? "--all")) throw new Error("the only options are --patient, --doctor and --all, one at a time");
+  const mode = (options[0]?.slice(2) ?? "staff") as Mode;
+  const patients = serves(mode, "patient");
   const problems = blockers(preflight(readFacts()));
   for (const port of [3000, 8080, 8081]) if (listening(port)) problems.push(`port ${port} is in use: stop what runs there first (Docker, or another backend or web app)`);
   if (!existsSync(path.join(FRONTEND, "node_modules/.bin/expo"))) problems.push("the web app isn't installed: run npm install in frontend/");
@@ -195,7 +196,7 @@ async function main() {
     await sql("agentdesk_local", `alter role agentdesk_app login password '${dbPassword}'`);
     const password = `Local-${randomBytes(5).toString("hex")}`;
     await sql("agentdesk_local", seedSql(await hashPassword(password), new Date()));
-    if (mode === "doctor") await sql("agentdesk_local", doctorSeedSql(new Date()));
+    if (serves(mode, "doctor")) await sql("agentdesk_local", doctorSeedSql(new Date()));
 
     console.log("[local] 3/4 Qwen (about 3 GB of memory)");
     const starting = startServer(4096);
@@ -219,24 +220,27 @@ async function main() {
       if (!r.ok) throw new Error(`the first check failed: ${url.split("/")[1]} answered ${r.status}`);
       return (await r.json()) as { data: Record<string, any> };
     };
-    const { data: login } = await call("/auth/signin", { email: mode === "doctor" ? DOCTOR_LOGINS[0].email : patients ? PATIENT_LOGINS[0].email : STAFF[1].email, password });
+    const { data: login } = await call("/auth/signin", { email: mode === "doctor" ? DOCTOR_LOGINS[0].email : mode === "patient" ? PATIENT_LOGINS[0].email : STAFF[1].email, password });
     if (mode === "doctor") await call(`/patients/${DOCTOR_LOGINS[0].patientId}/ai-summary`, undefined, login.tokens.accessToken);
     else {
-      const { data: chat } = await call("/ai/conversations", { surface: patients ? "patient" : "staff" }, login.tokens.accessToken);
+      const { data: chat } = await call("/ai/conversations", { surface: mode === "patient" ? "patient" : "staff" }, login.tokens.accessToken);
       await call(`/ai/conversations/${chat.id}/messages`, { clientMessageId: randomUUID(), version: chat.version, text: "Good morning" }, login.tokens.accessToken);
     }
 
     part("the web app", process.execPath, ["server.js"], web, { ...webEnv(process.env, patients), NODE_ENV: "production", PORT: "8081" }, "SIGTERM");
     await until("the web app", () => fetch(WEB).then((r) => r.ok), 60);
 
+    const logins = [
+      ...(serves(mode, "staff") ? [`Receptionist: ${STAFF[2].email}`, `Admin:        ${STAFF[0].email}`] : []),
+      ...(serves(mode, "patient") ? [`Patient with two visits: ${PATIENT_LOGINS[0].email}`, `Patient with one visit:  ${PATIENT_LOGINS[1].email}`] : []),
+      ...(serves(mode, "doctor") ? DOCTOR_LOGINS.map((d) => `${d.about}: ${d.email}`) : []),
+    ].map((line) => `[local]   ${line}`).join("\n");
     console.log(`
 [local] Ready: ${WEB}
-${mode === "doctor" ? DOCTOR_LOGINS.map((d) => `[local]   ${d.about}: ${d.email}`).join("\n") : patients ? `[local]   Patient with two visits: ${PATIENT_LOGINS[0].email}
-[local]   Patient with one visit:  ${PATIENT_LOGINS[1].email}` : `[local]   Receptionist: ${STAFF[2].email}
-[local]   Admin:        ${STAFF[0].email}`}
+${logins}
 [local]   Password:     ${password}   (new at every start)
-[local] Ask AI answers with Qwen on this Mac. Cohere, the hosted database and the microphone are off.
-[local] ${mode === "doctor" ? "Open Patients, then Ask AI on a patient" : patients ? "A prepared change is shown without a Confirm button" : "Drafts can't be sent for approval"}. Ctrl-C stops everything.
+[local] Ask AI answers with Qwen on this Mac. The hosted database and the microphone are off.
+[local] ${mode === "all" ? "Drafts can't be sent or confirmed" : mode === "doctor" ? "Open Patients, then Ask AI on a patient" : patients ? "A prepared change is shown without a Confirm button" : "Drafts can't be sent for approval"}. Ctrl-C stops everything.
 `);
   } catch (error) {
     await end(error instanceof Error ? error.message : "failed", 1);

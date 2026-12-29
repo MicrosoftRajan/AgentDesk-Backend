@@ -4,13 +4,6 @@
 
 Measures how well a model picks the intent and copies the right words from a front-desk sentence, in English, Hindi and Hinglish. It is offline: no model, key, network or database. It uses synthetic sentences only and never performs an action.
 
-**Which eval do I need?**
-
-| Question | Tool |
-|---|---|
-| Can a model **extract** (intent, names, dates, times)? For the local model. | This one: `npm run eval:extraction` |
-| Can a model **plan** with tools? For the assistant that runs today. | `npm run eval:ai` (`../README.md`) |
-
 ## Run it
 
 ```sh

@@ -2,7 +2,7 @@
 
 The ASR module (modules/asr, Stage 5) only ever sees these types. Today the one adapter is
 whisper-server (whisper.cpp, run by the AgentDesk-AI service on 127.0.0.1 or the internal Docker
-network). Cohere is never involved: it never receives audio.
+network). The language model is never involved: it never receives audio.
 
 Rules every adapter follows:
 - plain fetch with an injectable fetchImpl (no SDK, no new library);

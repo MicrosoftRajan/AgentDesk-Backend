@@ -1,12 +1,11 @@
-/* Plan 84: what a model may return when it only extracts. Not used in production yet (plan 84 §I).
+/* Plan 84: what a model may return when it only extracts.
 
 The model picks an intent and copies words from the transcript. It never converts a date, never sees
 or returns a record handle or ID, and has no field for a sentence, a reason or a confidence score.
 Every quote is untrusted until extraction.validate.ts has found it in the transcript.
 
 Flat, with every key required and null for "not said": the easiest shape for a small model, and no
-oneOf, which Cohere's schema mode rejects. Ask for it with requestEnvelope (services/llm/turn.ts),
-which already does the JSON reading, the zod check and the single repair call. */
+oneOf. extraction.request.ts asks for it, once. */
 import { z } from "zod";
 import type { JsonSchema } from "../../../services/llm/provider";
 import type { EnvelopeSchema } from "../../../services/llm/turn";

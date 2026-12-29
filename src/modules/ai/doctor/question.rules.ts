@@ -90,6 +90,11 @@ export const asksAboutPerson = (question: string): boolean => re("age|old|born|g
 
 export type Topic = "allergy" | "medicine";
 export const topicsOf = (question: string): Topic[] => [...(ALLERGY.test(question) ? (["allergy"] as const) : []), ...(MEDICINE.test(question) ? (["medicine"] as const) : [])];
+/* Plan 100: "Any drug allergies?" asks about allergies, and a prescription can't say that somebody is allergic, so
+the server doesn't add prescriptions to it. It still does when the question is also about what is prescribed or taken
+("Is she allergic to anything I prescribed?"). Notes are never left out: they are free text. */
+const TAKEN = re("prescri\\p{L}*|takes?|taking|taken|given|gave|using|currently|current|on|started|got|has been having|dose|dosage|likh\\p{L}*|diya|di|diye|de rahe|chal rah\\p{L}*|khata|khati|khate|leta|leti|lete|लिख\\p{L}*\\p{M}*|दी|दिया|दिए|दे रहे|चल रह\\p{M}*|खात\\p{M}*|लेत\\p{M}*|ले रह\\p{M}*");
+export const wantsPrescriptions = (question: string): boolean => !ALLERGY.test(question) || TAKEN.test(question);
 export const mentions = (topic: Topic, line: string): boolean => (topic === "allergy" ? ALLERGY : MEDICINE).test(line);
 
 const ORDINARY = new Set("about after again before being between could does doing during every first given going have having history information known last latest many more most much other patient patients please previous recent record recorded records should since still tell than that their them then there these they thing this those time today visit visits were what when where which while with would your problem issue noted mentioned documented kabhi kuch koi kaun kaunsi konsi hai hain tha thi iska uska inka unka batao bataiye mareez pehle pichli pichhla".split(" "));
