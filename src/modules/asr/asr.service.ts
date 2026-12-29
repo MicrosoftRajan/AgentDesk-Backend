@@ -1,6 +1,6 @@
 /* Plan 79, Stage 5: speech-to-text for the app. Audio in, a draft transcript out, for the user to
 review and edit. Nothing is stored: no audio, no transcript, no database row. Whisper never touches
-the database and Cohere never receives audio.
+the database, and the language model never receives audio.
 
 One instance per process (built in index.ts), so the routes, the health monitor and the shutdown
 drain all share the same queue. */

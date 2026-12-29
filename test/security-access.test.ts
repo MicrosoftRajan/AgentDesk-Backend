@@ -59,6 +59,7 @@ const ROUTES: Record<string, UserRole[]> = {
   "PATCH /patients/:id": STAFF,
   "GET /patients/:id/appointments": STAFF,
   "POST /patients/:id/ai-summary": ["doctor"],
+  "POST /patients/:id/ai-question": ["doctor"],
   "GET /appointments": STAFF,
   "GET /appointments/mine": ["patient"],
   "GET /appointments/:id": ANY,
@@ -123,7 +124,7 @@ const email = { send: async () => {} };
 const deps: AppDeps = {
   auth: { repo: stub("auth"), email, settings: { jwtSecret: SECRET, accessTokenTtlSeconds: 900, refreshTokenTtlDays: 30, frontendUrl: undefined, appScheme: "agentdesk" }, clock, defer: () => {} },
   doctors: { repo: stub("doctors"), clock, timeZone },
-  patients: { repo: stub("patients"), clock, timeZone, summary: { audit: stub("audit"), summarizer: undefined, model: "none", clock } },
+  patients: { repo: stub("patients"), clock, timeZone, summary: { audit: stub("audit"), questions: true, clock, prescriptions: stub("prescriptions"), reports: stub("medicalRecords") } },
   appointments: { repo: stub("appointments"), clock, timeZone },
   changeRequests: { appointmentsRepo: stub("appointments"), changeRequestsRepo: stub("changeRequests"), doctorsRepo: stub("doctors"), clock, timeZone },
   notifications: { repo: stub("notifications") },

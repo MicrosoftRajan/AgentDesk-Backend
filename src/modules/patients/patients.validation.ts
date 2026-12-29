@@ -8,6 +8,10 @@ export { idParams };
 /* Plan 39e: POST /:id/ai-summary takes no body; the patient comes only from the path. */
 export const emptyBody = z.strictObject({});
 
+/* Plan 99: POST /:id/ai-question. `previous` are the doctor's own earlier questions in this panel, never answers. */
+const question = z.string().trim().min(2).max(300).regex(/^[^\p{Cc}]+$/u, { message: "A question cannot contain control characters" });
+export const questionBody = z.strictObject({ question, previous: z.array(question).max(3).optional() });
+
 export const EARLIEST_BIRTH_DATE = "1900-01-01";
 export const MAX_ADDRESS = 500;
 export const MAX_MEDICAL_NOTES = 5_000;

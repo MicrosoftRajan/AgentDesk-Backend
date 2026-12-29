@@ -108,6 +108,10 @@ export class FakePatientsRepository implements PatientsRepository {
     return this.hasCare(id, care) ? this.patch(this.patients.get(id), { medicalNotes }) : undefined;
   }
 
+  async withHindiName(limit: number) {
+    return [...this.patients.values()].filter((p) => /[\u0900-\u097F]/.test(p.fullName)).slice(0, limit);
+  }
+
   async search(filter: SearchFilter) {
     const q = filter.q?.toLowerCase();
     const sign = filter.order === "desc" ? -1 : 1;

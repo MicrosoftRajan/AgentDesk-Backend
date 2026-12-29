@@ -1,7 +1,6 @@
 import { X509Certificate } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_COHERE_MODEL } from "../services/cohere";
 import { DEFAULT_CLINIC_TIMEZONE, isValidTimeZone } from "../utils/clinic-time";
 
 export type Env = Readonly<{
@@ -13,9 +12,6 @@ export type Env = Readonly<{
   DB_POOL_IDLE_TIMEOUT_MS: number;
   DB_CONNECTION_TIMEOUT_MS: number;
   CLINIC_TIMEZONE: string; // IANA zone for "today", booking windows and slot cut-offs
-  /* Plan 39e. Optional: without it, the doctor "Ask AI" summary answers 503 ("not available yet"). Server only. */
-  COHERE_API_KEY: string | undefined;
-  COHERE_MODEL: string;
   /* Plan 70g (Q3). Optional: "1" opens the patient AI assistant surface; unset or "0" keeps it closed (403). */
   AI_PATIENT_ASSISTANT: boolean;
   /* Plan 49b. Optional, both or neither: without them, record lists work but upload and open answer
@@ -85,12 +81,6 @@ export function parseEnv(source: Source): Env {
 
   const CLINIC_TIMEZONE = read("CLINIC_TIMEZONE") ?? DEFAULT_CLINIC_TIMEZONE;
   if (!isValidTimeZone(CLINIC_TIMEZONE)) issues.push("CLINIC_TIMEZONE must be an IANA time zone such as Asia/Kolkata");
-
-  // Plan 39e: Cohere (optional). The key is never logged or sent to the app.
-  const COHERE_API_KEY = read("COHERE_API_KEY");
-  if (COHERE_API_KEY !== undefined && /\s/.test(COHERE_API_KEY)) issues.push("COHERE_API_KEY must not contain spaces");
-  const COHERE_MODEL = read("COHERE_MODEL") ?? DEFAULT_COHERE_MODEL;
-  if (!/^[A-Za-z0-9._:-]{1,100}$/.test(COHERE_MODEL)) issues.push("COHERE_MODEL must be a model name such as command-a-03-2025");
 
   // Plan 70g (Q3): the patient assistant's server switch. Off unless exactly "1".
   const patientAi = read("AI_PATIENT_ASSISTANT");
@@ -177,8 +167,6 @@ export function parseEnv(source: Source): Env {
     DB_POOL_IDLE_TIMEOUT_MS,
     DB_CONNECTION_TIMEOUT_MS,
     CLINIC_TIMEZONE,
-    COHERE_API_KEY,
-    COHERE_MODEL,
     AI_PATIENT_ASSISTANT,
     SUPABASE_URL,
     SUPABASE_SERVICE_ROLE_KEY,

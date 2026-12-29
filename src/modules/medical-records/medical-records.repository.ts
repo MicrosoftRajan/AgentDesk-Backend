@@ -32,6 +32,8 @@ export interface MedicalRecordsRepository {
   listReady(patientId: string, limit: number, offset: number): Promise<{ rows: RecordRow[]; total: number }>;
   /* The doctor care rule (same as medical notes): a qualifying visit with this patient inside the window. */
   doctorCares(patientId: string, care: CareScope): Promise<boolean>;
+  /* Plan 99: the newest ready records, with the care rule in the same statement. Nothing outside it. */
+  listReadyForDoctor(patientId: string, care: CareScope, limit: number): Promise<{ rows: RecordRow[]; total: number }>;
   findReadyForDoctor(id: string, care: CareScope): Promise<RecordRow | undefined>;
   /* Rows stuck in pending or deleting since before `before`, for the sweeper. */
   stale(before: Date, limit: number): Promise<RecordRow[]>;
@@ -145,6 +147,15 @@ export function createDrizzleMedicalRecordsRepository(db: Db): MedicalRecordsRep
       const where = and(eq(medicalRecords.patientId, patientId), eq(medicalRecords.status, "ready"));
       const [rows, totals] = await Promise.all([
         db.select(columns).from(medicalRecords).where(where).orderBy(desc(medicalRecords.createdAt), desc(medicalRecords.id)).limit(limit).offset(offset),
+        db.select({ total: count() }).from(medicalRecords).where(where),
+      ]);
+      return { rows, total: totals[0]?.total ?? 0 };
+    },
+
+    async listReadyForDoctor(patientId, care, limit) {
+      const where = and(eq(medicalRecords.patientId, patientId), eq(medicalRecords.status, "ready"), careFor(medicalRecords.patientId, care));
+      const [rows, totals] = await Promise.all([
+        db.select(columns).from(medicalRecords).where(where).orderBy(desc(medicalRecords.createdAt), desc(medicalRecords.id)).limit(limit),
         db.select({ total: count() }).from(medicalRecords).where(where),
       ]);
       return { rows, total: totals[0]?.total ?? 0 };

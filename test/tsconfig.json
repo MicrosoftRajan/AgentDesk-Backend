@@ -4,5 +4,5 @@
     "noEmit": true,
     "rootDir": ".."
   },
-  "include": ["../src", ".", "../eval", "../scripts/hf-verify.ts"]
+  "include": ["../src", ".", "../eval", "../scripts/hf-verify.ts", "../scripts/llm-smoke.ts"]
 }

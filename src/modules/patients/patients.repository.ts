@@ -62,6 +62,8 @@ export interface PatientsRepository {
   /* Updates medical notes only, and only inside the same care check as findByIdForDoctor. */
   updateNotesForDoctor(id: string, care: CareScope, medicalNotes: string | null): Promise<PatientRecord | undefined>;
   search(filter: SearchFilter): Promise<{ rows: PatientSummary[]; total: number }>;
+  /* Patients whose stored name has Hindi letters (plan 94). Only for comparing a name across alphabets. */
+  withHindiName(limit: number): Promise<PatientSummary[]>;
   listAppointments(filter: AppointmentFilter): Promise<{ rows: PatientAppointmentView[]; total: number }>;
 }
 
@@ -173,6 +175,14 @@ export function createDrizzlePatientsRepository(db: Db): PatientsRepository {
       ]);
       return { rows, total: totals[0]?.total ?? 0 };
     },
+
+    withHindiName: (limit) =>
+      db
+        .select({ id: patients.id, fullName: patients.fullName, phone: patients.phone, dateOfBirth: patients.dateOfBirth })
+        .from(patients)
+        .where(sql`${patients.fullName} ~ '[\u0900-\u097F]'`)
+        .orderBy(asc(patients.id))
+        .limit(limit),
 
     async listAppointments(filter) {
       const conditions: SQL[] = [eq(appointments.patientId, filter.patientId)];

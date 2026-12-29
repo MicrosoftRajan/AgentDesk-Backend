@@ -6,18 +6,14 @@ import { afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import { createApp } from "../src/app";
 import type { AiSummaryStatus } from "../src/models/ai-summary-requests";
 import type { UserRole } from "../src/models/enums";
-import {
-  ageOn,
-  buildSummaryInput,
-  parseSummaryOutput,
-  SUMMARY_SYSTEM_PROMPT,
-  type SummarySource,
-} from "../src/modules/ai/patient-summary";
+import { ageOn } from "../src/modules/ai/patient-summary";
 import type { SummaryAuditRepository } from "../src/modules/ai/summary-audit.repository";
-import { createCohereSummarizer, SummarizerError, type Summarizer, type SummaryPrompt } from "../src/services/cohere";
 import { signAccessToken } from "../src/utils/jwt";
 import { FakeAuthRepository } from "./helpers/fake-auth-repository";
+import { ALL_CAPS, FakeLlmProvider, type Step } from "./helpers/fake-llm-provider";
+import { FakeMedicalRecordsRepository } from "./helpers/fake-medical-records-repository";
 import { FakePatientsRepository, type AppointmentRow } from "./helpers/fake-patients-repository";
+import { FakePrescriptionsRepository } from "./helpers/fake-prescriptions-repository";
 
 const SECRET = new TextEncoder().encode("test-secret-that-is-long-enough-0123456789");
 /* Thursday 2026-11-26, 10:50 in Asia/Kolkata. */
@@ -94,37 +90,14 @@ class FakeAudit implements SummaryAuditRepository {
   }
 }
 
-const GOOD_REPLY = JSON.stringify({
-  medicalHistory: [
-    { text: "Penicillin allergy and type 2 diabetes are documented.", sources: ["NOTES"] },
-    { text: "Invented history with no source.", sources: [] },
-    { text: "Cites a label that does not exist.", sources: ["V99"] },
-  ],
-  consultations: [
-    { text: "Chest pain review was completed.", sources: ["v1"] },
-    { text: "The follow-up was missed.", sources: ["V2", "NOTES"] },
-  ],
-  prescriptions: [],
-  reportsAndObservations: [{ text: "Mixed real and fake sources.", sources: ["V1", "X1"] }],
-  missingOrConflicting: [{ text: "No outcome recorded for the chest pain review.", sources: ["V1"] }],
-});
+/* The model only says which note lines are observations. */
+const GOOD_REPLY: Step = { kind: "json", value: { observations: ["N2"] } };
 
-class FakeSummarizer implements Summarizer {
-  readonly model = "test-model";
-  prompts: SummaryPrompt[] = [];
-  reply: string | Error = GOOD_REPLY;
-  async summarize(prompt: SummaryPrompt) {
-    this.prompts.push(prompt);
-    if (this.reply instanceof Error) throw this.reply;
-    return this.reply;
-  }
-}
-
-async function startApp(options: { summarizer?: FakeSummarizer | "none"; limit?: { max: number; windowMs: number } } = {}) {
+async function startApp(options: { model?: "none"; steps?: Step[]; limit?: { max: number; windowMs: number } } = {}) {
   const repo = new FakePatientsRepository(() => NOW);
   seed(repo);
   const audit = new FakeAudit();
-  const summarizer = options.summarizer === "none" ? undefined : (options.summarizer ?? new FakeSummarizer());
+  const model = new FakeLlmProvider(options.steps ?? Array.from({ length: 20 }, () => GOOD_REPLY), ALL_CAPS);
   let now = NOW;
   const app = createApp({
     auth: {
@@ -138,7 +111,7 @@ async function startApp(options: { summarizer?: FakeSummarizer | "none"; limit?:
       repo,
       clock: () => NOW,
       timeZone: TZ,
-      summary: { audit, summarizer, model: "configured-model", clock: () => now, limit: options.limit },
+      summary: { audit, local: options.model === "none" ? undefined : { provider: model, maxTokens: 400, temperature: 0 }, clock: () => now, limit: options.limit, prescriptions: new FakePrescriptionsRepository(), reports: new FakeMedicalRecordsRepository() },
     },
   });
   const server = app.listen(0, "127.0.0.1");
@@ -162,7 +135,7 @@ async function startApp(options: { summarizer?: FakeSummarizer | "none"; limit?:
   return {
     repo,
     audit,
-    summarizer,
+    model,
     call,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
@@ -199,7 +172,7 @@ describe("patient AI summary API (plan 39e)", () => {
         const r = await h.call(path(PAT_A), { auth });
         assert.equal(r.status, 401, String(auth));
       }
-      assert.equal(h.summarizer?.prompts.length, 0);
+      assert.equal(h.model.calls, 0);
       assert.equal(h.audit.rows.length, 0);
     });
 
@@ -217,10 +190,10 @@ describe("patient AI summary API (plan 39e)", () => {
       const r = await h.call(path(PAT_A), { token: t.rao, body: { patientId: PAT_B } });
       assert.equal(r.status, 400);
       assert.equal(r.json.error.code, "VALIDATION_ERROR");
-      assert.equal(h.summarizer?.prompts.length, 0);
+      assert.equal(h.model.calls, 0);
     });
 
-    it("404 for a patient outside this doctor's care, or a missing one — no Cohere call, no audit row", async () => {
+    it("404 for a patient outside this doctor's care, or a missing one — no model call, no audit row", async () => {
       for (const id of [PAT_B, "1d000000-0000-4000-8000-000000000004"]) {
         const r = await h.call(path(id), { token: t.rao });
         assert.equal(r.status, 404);
@@ -229,7 +202,7 @@ describe("patient AI summary API (plan 39e)", () => {
       }
       // Kumar's only visits with C don't exist; Kumar can't summarize C either.
       assert.equal((await h.call(path(PAT_C), { token: t.kumar })).status, 404);
-      assert.equal(h.summarizer?.prompts.length, 0);
+      assert.equal(h.model.calls, 0);
       assert.equal(h.audit.rows.length, 0);
     });
 
@@ -244,68 +217,47 @@ describe("patient AI summary API (plan 39e)", () => {
       h = await startApp();
     });
 
-    it("sends Cohere only age, gender, notes and this doctor's visits — no name, contact details or ids", async () => {
+    it("sends the model only the lines of the notes — no visit, name, contact details or ids", async () => {
       const r = await h.call(path(PAT_A), { token: t.rao });
       assert.equal(r.status, 200);
-      const prompt = h.summarizer?.prompts[0];
-      assert.ok(prompt);
-      assert.equal(prompt.system, SUMMARY_SYSTEM_PROMPT);
-      const sent = prompt.system + prompt.user;
-      for (const forbidden of [A_NAME, "Asha", A_PHONE, A_EMAIL, A_ADDRESS, "1990-04-12", PAT_A, USER.patientA, USER.rao, DOC_RAO, "Anita Rao", "Bharat", KUMAR_REASON, PRIVATE_NOTE, "30000"]) {
+      const sent = JSON.stringify(h.model.requests);
+      assert.match(sent, /Allergic to penicillin/);
+      for (const forbidden of [A_NAME, "Asha", A_PHONE, A_EMAIL, A_ADDRESS, "1990-04-12", PAT_A, USER.patientA, USER.rao, DOC_RAO, "Anita Rao", "Bharat", "Chest pain", KUMAR_REASON, PRIVATE_NOTE, "30000"]) {
         assert.ok(!sent.includes(forbidden), `must not send ${forbidden}`);
       }
-      const input = JSON.parse(prompt.user.slice(prompt.user.indexOf("{")));
-      assert.deepEqual(input.patient, { ageYears: 36, gender: "female" });
-      assert.deepEqual(input.notes, { label: "NOTES", text: A_NOTES });
-      assert.deepEqual(
-        input.visits.map((v: Json) => [v.label, v.date, v.time, v.status, v.reason]),
-        [
-          ["V1", "2026-06-10", "10:00", "completed", "Chest pain review"],
-          ["V2", "2026-09-02", "11:30", "no_show", "Follow-up"],
-          ["V3", "2026-12-01", "09:00", "scheduled", "BP check"],
-        ],
-      );
-      assert.deepEqual(Object.keys(input.visits[0]).sort(), ["date", "label", "reason", "status", "time"]);
+      assert.equal(h.model.calls, 1);
     });
 
-    it("keeps only items citing known labels, adds the server's own gaps, and reports coverage", async () => {
+    it("shows the original note lines and this doctor's visits, the server's own gaps, and the coverage", async () => {
       const r = await h.call(path(PAT_A), { token: t.rao });
-      const { summary, notice } = r.json.data;
+      const { summary, notice, questions } = r.json.data;
       assert.equal(notice, "AI summary — check against the record");
-      assert.deepEqual(summary.sections.medicalHistory, [
-        { text: "Penicillin allergy and type 2 diabetes are documented.", sources: [{ type: "notes" }], origin: "ai" },
-      ]);
-      assert.deepEqual(summary.sections.consultations.map((i: Json) => i.text), ["Chest pain review was completed.", "The follow-up was missed."]);
-      assert.deepEqual(summary.sections.consultations[0].sources, [{ type: "visit", date: "2026-06-10", startTime: "10:00", status: "completed" }]);
-      assert.deepEqual(summary.sections.reportsAndObservations, []);
-      assert.deepEqual(summary.sections.prescriptions, []);
-      assert.deepEqual(
-        summary.sections.missingOrConflicting.map((i: Json) => [i.origin, i.text]),
-        [
-          ["record", "Prescriptions and lab or imaging reports aren't recorded in AgentDesk yet."],
-          ["ai", "No outcome recorded for the chest pain review."],
-        ],
-      );
+      assert.equal(questions, false);
+      const texts = (section: string) => summary.sections[section].map((i: Json) => i.text);
+      assert.deepEqual(texts("medicalHistory"), ["Allergic to penicillin."]);
+      assert.deepEqual(texts("reportsAndObservations"), ["Type 2 diabetes since 2019."]);
+      assert.deepEqual(texts("consultations"), ["Upcoming, 1 Dec 2026 09:00: BP check (scheduled)", "2 Sep 2026: Follow-up (no-show)", "10 Jun 2026: Chest pain review (completed)"]);
+      assert.deepEqual(texts("prescriptions"), ["No prescriptions are saved from your visits. Other doctors' prescriptions aren't shown here."]);
+      assert.ok(texts("missingOrConflicting").includes("AgentDesk has no separate fields for allergies, diagnoses or test results. If they aren't in the medical notes, ask the patient."));
       assert.deepEqual(summary.coverage, { visits: 3, from: "2026-06-10", to: "2026-12-01", notesIncluded: true });
-      assert.equal(summary.model, "test-model");
+      assert.equal(summary.model, "fake-model doctor-summary-1");
       assert.equal(summary.generatedAt, NOW.toISOString());
-      assert.ok(!r.text.includes("Invented history") && !r.text.includes("V99") && !r.text.includes("Mixed real"));
       assert.equal(r.headers.get("cache-control"), "no-store");
     });
 
-    it("says when there are no notes", async () => {
+    it("says when there are no notes, without asking the model", async () => {
       const r = await h.call(path(PAT_C), { token: t.rao });
       assert.equal(r.status, 200);
       const texts = r.json.data.summary.sections.missingOrConflicting.map((i: Json) => i.text);
       assert.ok(texts.includes("No medical notes are recorded for this patient."));
       assert.equal(r.json.data.summary.coverage.notesIncluded, false);
-      assert.ok(!h.summarizer?.prompts[0]?.user.includes("NOTES\""));
+      assert.equal(h.model.calls, 0);
     });
 
     it("another doctor's summary uses only their own visits", async () => {
-      await h.call(path(PAT_A), { token: t.kumar });
-      const input = JSON.parse(h.summarizer!.prompts[0]!.user.slice(h.summarizer!.prompts[0]!.user.indexOf("{")));
-      assert.deepEqual(input.visits.map((v: Json) => v.reason), [KUMAR_REASON]);
+      const r = await h.call(path(PAT_A), { token: t.kumar });
+      assert.match(r.text, new RegExp(KUMAR_REASON));
+      assert.doesNotMatch(r.text, /Chest pain|BP check|Follow-up/);
     });
 
     it("writes one audit row (ok) and nothing else", async () => {
@@ -314,20 +266,21 @@ describe("patient AI summary API (plan 39e)", () => {
       assert.equal(snapshot(h.repo), before, "patients and appointments unchanged");
       assert.deepEqual(
         h.audit.rows.map((r) => [r.requestedBy, r.patientId, r.model, r.status]),
-        [[USER.rao, PAT_A, "test-model", "ok"]],
+        [[USER.rao, PAT_A, "fake-model doctor-summary-1", "ok"]],
       );
       assert.ok(h.audit.rows[0]?.completedAt);
     });
 
     it("logs no notes, reasons or names", async () => {
+      await h.close();
+      h = await startApp({ steps: [GOOD_REPLY, { kind: "text", text: "not json" }] });
       const logs: string[] = [];
       const spies = (["log", "info", "warn", "error"] as const).map((m) =>
         mock.method(console, m, (...args: unknown[]) => void logs.push(args.map(String).join(" "))),
       );
       try {
         await h.call(path(PAT_A), { token: t.rao });
-        h.summarizer!.reply = "not json";
-        await h.call(path(PAT_A), { token: t.rao });
+        assert.equal((await h.call(path(PAT_A), { token: t.rao })).status, 502);
       } finally {
         for (const s of spies) s.mock.restore();
       }
@@ -337,23 +290,20 @@ describe("patient AI summary API (plan 39e)", () => {
   });
 
   describe("failures", () => {
-    it("503 AI_UNAVAILABLE when no Cohere key is configured; audit row says unavailable", async () => {
-      h = await startApp({ summarizer: "none" });
+    it("503 AI_UNAVAILABLE without a model; audit row says unavailable", async () => {
+      h = await startApp({ model: "none" });
       const r = await h.call(path(PAT_A), { token: t.rao });
       assert.equal(r.status, 503);
       assert.equal(r.json.error.code, "AI_UNAVAILABLE");
       assert.ok(!("data" in r.json));
-      assert.deepEqual(h.audit.rows.map((x) => [x.status, x.model]), [["unavailable", "configured-model"]]);
+      assert.deepEqual(h.audit.rows.map((x) => [x.status, x.model]), [["unavailable", "none"]]);
     });
 
-    it("502 AI_SUMMARY_FAILED for a Cohere error, bad JSON or a wrong shape; audit row says failed", async () => {
-      const s = new FakeSummarizer();
-      h = await startApp({ summarizer: s });
-      for (const reply of [new SummarizerError("http_500"), "not json", JSON.stringify({ medicalHistory: "oops" })]) {
-        s.reply = reply;
+    it("502 AI_SUMMARY_FAILED for a failed call, text or a wrong shape: one call each; audit row says failed", async () => {
+      h = await startApp({ steps: [{ error: "http_500" }, { kind: "text", text: "She is fine" }, { kind: "json", value: { observations: "oops" } }] });
+      for (let n = 1; n <= 3; n += 1) {
         const r = await h.call(path(PAT_A), { token: t.rao });
-        assert.equal(r.status, 502);
-        assert.equal(r.json.error.code, "AI_SUMMARY_FAILED");
+        assert.deepEqual([r.status, r.json.error.code, h.model.calls], [502, "AI_SUMMARY_FAILED", n]);
       }
       assert.deepEqual(h.audit.rows.map((x) => x.status), ["failed", "failed", "failed"]);
     });
@@ -364,7 +314,7 @@ describe("patient AI summary API (plan 39e)", () => {
       const r = await h.call(path(PAT_A), { token: t.rao });
       assert.equal(r.status, 429);
       assert.equal(r.json.error.code, "RATE_LIMITED");
-      assert.equal(h.audit.rows.length, 10, "no audit row or Cohere call for the refused request");
+      assert.equal(h.audit.rows.length, 10, "no audit row for the refused request");
       assert.equal((await h.call(path(PAT_A), { token: t.kumar })).status, 200);
       h.advance(10 * 60_000);
       assert.equal((await h.call(path(PAT_A), { token: t.rao })).status, 200);
@@ -400,83 +350,9 @@ describe("patient AI summary API (plan 39e)", () => {
 });
 
 describe("patient-summary helpers", () => {
-  const source = (over: Partial<SummarySource> = {}): SummarySource => ({
-    dateOfBirth: "2000-02-29",
-    gender: "other",
-    medicalNotes: "  ",
-    visits: [],
-    today: "2026-02-28",
-    ...over,
-  });
-
   it("computes age on the clinic's today", () => {
     assert.equal(ageOn("2000-02-29", "2026-02-28"), 25);
     assert.equal(ageOn("2000-02-29", "2026-03-01"), 26);
     assert.equal(ageOn("1990-04-12", "2026-04-12"), 36);
-  });
-
-  it("treats blank notes as none and caps visits at 50, oldest first", () => {
-    const visits = Array.from({ length: 60 }, (_, i) => ({
-      id: `id-${i}`,
-      date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
-      startTime: `${String(8 + Math.floor(i / 28)).padStart(2, "0")}:00:00`,
-      endTime: "23:00:00",
-      status: "completed" as const,
-      reason: null,
-      doctor: { id: "d", fullName: "Dr X", specialization: "Y" },
-    }));
-    const { input, labels } = buildSummaryInput(source({ visits }));
-    assert.equal(input.notes, null);
-    assert.equal(input.visits.length, 50);
-    assert.equal(input.visits[0]?.label, "V1");
-    assert.ok(!labels.has("NOTES"));
-    assert.ok(!JSON.stringify(input).includes("id-") && !JSON.stringify(input).includes("Dr X"));
-  });
-
-  it("rejects non-JSON and accepts a fenced JSON reply", () => {
-    const { labels } = buildSummaryInput(source({ medicalNotes: "x" }));
-    assert.throws(() => parseSummaryOutput("hello", labels), /not a valid summary/);
-    const ok = parseSummaryOutput('```json\n{"medicalHistory":[{"text":"A","sources":["NOTES"]}]}\n```', labels);
-    assert.equal(ok.medicalHistory.length, 1);
-    assert.deepEqual(ok.consultations, []);
-  });
-});
-
-describe("Cohere client", () => {
-  const prompt = { system: "SYSTEM-PROMPT-TEXT", user: "USER-PROMPT-TEXT" };
-
-  it("posts to the v2 chat endpoint with no tools and returns the text", async () => {
-    let seen: { url: string; init: RequestInit } | undefined;
-    const fetchImpl = (async (url: string, init: RequestInit) => {
-      seen = { url, init };
-      return new Response(JSON.stringify({ message: { content: [{ type: "text", text: '{"a":1}' }] } }), { status: 200 });
-    }) as unknown as typeof fetch;
-    const s = createCohereSummarizer({ apiKey: "k-123", model: "m", fetchImpl });
-    assert.equal(await s.summarize(prompt), '{"a":1}');
-    assert.equal(seen?.url, "https://api.cohere.com/v2/chat");
-    const body = JSON.parse(String(seen?.init.body));
-    assert.equal(body.model, "m");
-    assert.equal(body.tools, undefined);
-    assert.deepEqual(body.messages.map((m: Json) => m.role), ["system", "user"]);
-    assert.equal((seen?.init.headers as Record<string, string>).Authorization, "Bearer k-123");
-  });
-
-  it("throws a coded error and logs only the code, never the key or prompt", async () => {
-    const logs: string[] = [];
-    const spy = mock.method(console, "error", (...args: unknown[]) => void logs.push(args.map(String).join(" ")));
-    try {
-      const failing = (status: number) => (async () => new Response("secret reply", { status })) as unknown as typeof fetch;
-      await assert.rejects(createCohereSummarizer({ apiKey: "k-123", model: "m", fetchImpl: failing(429) }).summarize(prompt), (e: unknown) => e instanceof SummarizerError && e.code === "http_429");
-      const empty = (async () => new Response(JSON.stringify({ message: { content: [] } }), { status: 200 })) as unknown as typeof fetch;
-      await assert.rejects(createCohereSummarizer({ apiKey: "k-123", model: "m", fetchImpl: empty }).summarize(prompt), (e: unknown) => e instanceof SummarizerError && e.code === "empty_reply");
-      const down = (async () => {
-        throw new TypeError("fetch failed");
-      }) as unknown as typeof fetch;
-      await assert.rejects(createCohereSummarizer({ apiKey: "k-123", model: "m", fetchImpl: down }).summarize(prompt), (e: unknown) => e instanceof SummarizerError && e.code === "network");
-    } finally {
-      spy.mock.restore();
-    }
-    assert.equal(logs.length, 3);
-    for (const line of logs) assert.ok(!line.includes("k-123") && !line.includes("secret reply") && !line.includes("PROMPT-TEXT"), line);
   });
 });

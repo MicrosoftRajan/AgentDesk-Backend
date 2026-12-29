@@ -1,6 +1,7 @@
 import type { RequestHandler, Response } from "express";
 import { AppError, sendData } from "../../common/http";
 import type { ValidInput } from "../../middleware/validate";
+import type { DoctorQuestionService, QuestionBody } from "../ai/doctor/question.service";
 import type { PatientSummaryService } from "../ai/patient-summary.service";
 import type { PatientsService } from "./patients.service";
 import type { Caller } from "./patients.types";
@@ -22,7 +23,7 @@ function checked(res: Response): { caller: Caller; input: ValidInput } {
 
 const idOf = (input: ValidInput) => (input.params as { id: string }).id;
 
-export function createPatientsController(service: PatientsService, summary?: PatientSummaryService) {
+export function createPatientsController(service: PatientsService, summary?: PatientSummaryService, questions?: DoctorQuestionService) {
   return {
     create: async (_req, res) => {
       const { caller, input } = checked(res);
@@ -60,6 +61,11 @@ export function createPatientsController(service: PatientsService, summary?: Pat
       const { caller, input } = checked(res);
       if (!summary) throw new AppError(503, "AI_UNAVAILABLE", "AI summaries aren't available yet");
       sendData(res, 200, await summary.summarize(caller, idOf(input)));
+    },
+    aiQuestion: async (_req, res) => {
+      const { caller, input } = checked(res);
+      if (!questions) throw new AppError(503, "AI_UNAVAILABLE", "Questions aren't available");
+      sendData(res, 200, await questions.ask(caller, idOf(input), input.body as QuestionBody));
     },
   } satisfies Record<string, RequestHandler>;
 }

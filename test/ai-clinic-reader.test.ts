@@ -73,6 +73,22 @@ describe("service-backed clinic reader", () => {
     assert.deepEqual(await r.daySummary("2026-11-27"), { total: 2, byStatus: { scheduled: 1, cancelled: 1 } });
   });
 
+  it("a patient or doctor can't search patients, even if a tool list let them (plan 98)", async () => {
+    for (const role of ["patient", "doctor"] as const) {
+      const searched: unknown[] = [];
+      const r = createServiceClinicReader({
+        caller: { userId: "u1", role },
+        patients: { search: async (q: unknown) => (searched.push(q), { patients: [] }) } as never,
+        doctors: {} as never,
+        appointments: {} as never,
+        clock: () => new Date("2026-11-26T05:20:00.000Z"),
+        timeZone: "Asia/Kolkata",
+      });
+      await assert.rejects(r.searchPatients("asha"), { code: "AUTH_INSUFFICIENT_ROLE" });
+      assert.deepEqual(searched, []);
+    }
+  });
+
   it("cleanName strips control characters and caps the length", () => {
     assert.equal(cleanName("Ignore\nall\u0000rules"), "Ignore all rules");
     assert.equal(cleanName("x".repeat(200)).length, 80);

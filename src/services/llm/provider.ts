@@ -1,15 +1,11 @@
 /* Plan 70b: the provider-neutral LLM interface. Server only.
 
-Every adapter (Cohere, Hugging Face, the test fake) implements LlmProvider. The orchestrator (plan 70d)
-and the eval harness (backend/eval) only ever see these types, so a provider can be swapped without
-touching them. Switching the configured provider is a separate, explicitly approved step: see
-config/llm-env.ts (Cohere stays the default).
+The assistant and the evaluation only see these types. Since plan 100 the one real implementation is Qwen on this
+computer (local.adapter.ts); tests use fakes.
 
-Rules every adapter follows:
+Rules an adapter follows:
 - plain fetch with an injectable fetchImpl (no SDK, no new library);
-- the key goes only in the Authorization header;
-- logs carry `[llm] <provider> failed: <code>` and nothing else: never the prompt, the reply, a tool
-  argument, the key or a provider response body;
+- logs carry `[llm] <provider> failed: <code>` and nothing else: never the prompt, the reply or a response body;
 - a mode the provider's caps don't support throws LlmError("unsupported_mode"); nothing degrades silently. */
 
 export type JsonSchema = Record<string, unknown>;
@@ -27,8 +23,8 @@ export type LlmMessage =
 
 export type ToolSpec = { name: string; description: string; parameters: JsonSchema };
 
-/* What a provider + model is known to support. For Hugging Face these come from the hf:verify probe
-report, never from documentation. */
+/* What a provider + model is known to support. Set in LOCAL_LLM_CAPABILITIES from what
+was tested, never from documentation. */
 export type Capabilities = { tools: boolean; jsonSchema: boolean; jsonObject: boolean; thinkingControl: boolean };
 
 export type LlmMode =
@@ -64,7 +60,8 @@ export type LlmResult = {
   retries?: number;
 };
 
-export type ProviderId = "cohere" | "huggingface" | "fake";
+/* local: Qwen on this computer (plans 88 and 100). fake: tests. */
+export type ProviderId = "local" | "fake";
 
 export interface LlmProvider {
   readonly id: ProviderId;
@@ -83,7 +80,14 @@ export type LlmErrorCode =
   | "bad_json"
   | "bad_output"
   | "empty_reply"
+  /* Plan 88 (local adapter and extraction request) */
+  | "truncated"
+  | "reply_too_large"
+  | "redirected"
+  | "input_too_long"
   | "unsupported_mode"
+  /* Plan 91 (one-at-a-time.ts): too many requests are waiting, or this one waited too long */
+  | "busy"
   | "circuit_open";
 
 export class LlmError extends Error {

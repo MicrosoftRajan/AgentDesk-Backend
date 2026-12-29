@@ -129,7 +129,7 @@ export type TestDatabase = {
 };
 
 /* Supabase's built-in roles, as nologin stubs (cluster-wide, so only if missing). */
-async function ensureSupabaseRoles(maintenance: string) {
+export async function ensureSupabaseRoles(maintenance: string) {
   await run(
     maintenance,
     `do $$ begin
@@ -142,7 +142,7 @@ async function ensureSupabaseRoles(maintenance: string) {
 
 /* Stubs for what Supabase provides: the extensions schema (003, btree_gist) and the Storage bucket
 table that 008 inserts its private bucket into. Only the columns 008 uses. */
-const SUPABASE_STUBS = `create schema if not exists extensions;
+export const SUPABASE_STUBS = `create schema if not exists extensions;
   create schema if not exists storage;
   create table if not exists storage.buckets (id text primary key, name text not null, public boolean not null default false,
     file_size_limit bigint, allowed_mime_types text[]);`;

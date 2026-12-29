@@ -17,6 +17,7 @@ import { createAppointmentsRouter } from "./modules/appointments/appointments.ro
 import { createAppointmentsService, type AppointmentsServiceDeps } from "./modules/appointments/appointments.service";
 import { createPatientsRouter } from "./modules/patients/patients.routes";
 import { createPatientsService, type PatientsServiceDeps } from "./modules/patients/patients.service";
+import { createDoctorQuestionService } from "./modules/ai/doctor/question.service";
 import { createPatientSummaryService, type PatientSummaryDeps } from "./modules/ai/patient-summary.service";
 import { createNotificationsRouter } from "./modules/notifications/notifications.routes";
 import { createNotificationsService, type NotificationsServiceDeps } from "./modules/notifications/notifications.service";
@@ -166,6 +167,7 @@ export function createApp(deps: AppDeps = {}): Express {
         summary: deps.patients.summary
           ? createPatientSummaryService({ ...deps.patients.summary, patients: patientsService })
           : undefined,
+        questions: deps.patients.summary?.questions ? createDoctorQuestionService({ ...deps.patients.summary, patients: patientsService }) : undefined,
         protection: createProtection(guards),
         clock: deps.patients.clock,
         timeZone: deps.patients.timeZone,

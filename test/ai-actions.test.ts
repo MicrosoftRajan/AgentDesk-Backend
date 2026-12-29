@@ -15,7 +15,6 @@ import type { UserRole } from "../src/models/enums";
 import { createActionsRouter } from "../src/modules/ai/actions.routes";
 import { createActionsService } from "../src/modules/ai/actions.service";
 import { createActionsSweeper } from "../src/modules/ai/actions.sweeper";
-import type { Envelope } from "../src/modules/ai/assistant.envelope";
 import { draftTokenKey } from "../src/modules/ai/assistant.draft-token";
 import { createAssistantRouter } from "../src/modules/ai/assistant.routes";
 import { createAssistantService } from "../src/modules/ai/assistant.service";
@@ -24,7 +23,8 @@ import type { LivePublish } from "../src/modules/live/live.hub";
 import { signAccessToken } from "../src/utils/jwt";
 import { FakeAppointmentsRepository } from "./helpers/fake-appointments-repository";
 import { FakeClinicReader, IDS, PHONE, TOMORROW } from "./helpers/fake-clinic-reader";
-import { FakeLlmProvider, type Step } from "./helpers/fake-llm-provider";
+import { FakeLlmProvider } from "./helpers/fake-llm-provider";
+import { asLocal, says } from "./helpers/local-assistant";
 import { createMemoryActionsRepository } from "./helpers/memory-actions";
 import { createMemoryConversationsRepository } from "./helpers/memory-conversations";
 
@@ -45,29 +45,18 @@ const USER = {
 
 type Json = Record<string, any>;
 
-const env = (next: Envelope["next"], intent: Envelope["intent"]): Step => ({ kind: "json", value: { intent, language: "hinglish", entities: {}, next } });
-const tool = (name: string, args: Record<string, unknown>, intent: Envelope["intent"]) => env({ type: "tool", name: name as never, args }, intent);
-
 const SCRIPTS = {
   book: {
     text: "Asha ko kal Dr Rao ke saath 4 baje book karo",
-    steps: (): Step[] => [tool("find_patient", { query: "Asha" }, "BOOK_APPOINTMENT"), tool("search_doctors", { name: "Rao" }, "BOOK_APPOINTMENT"), env({ type: "answer" }, "BOOK_APPOINTMENT")],
+    step: says({ intent: "BOOK_APPOINTMENT", patientName: "Asha", doctorName: "Dr Rao", newDate: "kal", newTime: "4 baje" }),
   },
   reschedule: {
     text: "Asha ka appointment kal 4 baje shift karo",
-    steps: (): Step[] => [
-      tool("find_patient", { query: "Asha" }, "RESCHEDULE_APPOINTMENT"),
-      tool("list_appointments", { patient: "P1" }, "RESCHEDULE_APPOINTMENT"),
-      env({ type: "answer" }, "RESCHEDULE_APPOINTMENT"),
-    ],
+    step: says({ intent: "RESCHEDULE_APPOINTMENT", patientName: "Asha", newDate: "kal", newTime: "4 baje" }),
   },
   cancel: {
     text: "Asha ka kal wala appointment cancel karo",
-    steps: (): Step[] => [
-      tool("find_patient", { query: "Asha" }, "CANCEL_APPOINTMENT"),
-      tool("list_appointments", { patient: "P1" }, "CANCEL_APPOINTMENT"),
-      env({ type: "answer" }, "CANCEL_APPOINTMENT"),
-    ],
+    step: says({ intent: "CANCEL_APPOINTMENT", patientName: "Asha", originalDate: "kal" }),
   },
 };
 
@@ -121,7 +110,8 @@ async function startApp(options: { schemaReady?: boolean } = {}) {
 
   const assistant = createAssistantService({
     conversations: conversations.repo,
-    provider,
+    /* With the lock lifted in memory only: on the server a local draft gets no token (test/local-assistant.test.ts). */
+    staffExtraction: { ...asLocal(provider), draftsCanBeSent: true },
     schemaReady,
     readerFor: () => reader,
     draftKey: KEY,
@@ -165,7 +155,7 @@ async function startApp(options: { schemaReady?: boolean } = {}) {
 
   /* A fresh conversation for this user that ends in a draft; returns the conversation and the reply. */
   async function draft(token: string, kind: keyof typeof SCRIPTS) {
-    provider.push(...SCRIPTS[kind].steps());
+    provider.push(SCRIPTS[kind].step);
     const c = await call("POST", "/conversations", { token, body: { surface: "staff" } });
     assert.equal(c.status, 201, c.text);
     const r = await call("POST", `/conversations/${c.json.data.id}/messages`, { token, body: { clientMessageId: randomUUID(), version: 0, text: SCRIPTS[kind].text } });
@@ -297,7 +287,7 @@ describe("approval cards API (plan 70d-2)", () => {
       // Outdated: the conversation moved on after the draft.
       h.advance(-10 * MIN);
       const moved = await h.draft(t.reception, "book");
-      h.provider.push(env({ type: "out_of_scope" }, "OUT_OF_SCOPE"));
+      h.provider.push(says({ intent: "UNCLEAR" }));
       await h.call("POST", `/conversations/${moved.conversationId}/messages`, { token: t.reception, body: { clientMessageId: randomUUID(), version: moved.version, text: "poem" } });
       assert.equal((await h.send(t.reception, moved.token)).json.error.code, "DRAFT_INVALID");
       assert.equal(h.actions.cards.size, 1);

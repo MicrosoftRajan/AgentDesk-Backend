@@ -1,16 +1,16 @@
-/* Plan 70d: handles and the read tools (docs/09 §8). */
+/* Plan 70d: handles, names, kinds of doctor and dates (docs/09 §8). */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ConversationState, type ConversationStateValue } from "../src/modules/ai/conversation.state";
 import { assignHandle, MAX_HANDLES, resolveHandle } from "../src/modules/ai/tools/handles";
-import { matchesName, matchesSpecialization, resolveDate, runReadTool, ToolNotFound, type ToolContext } from "../src/modules/ai/tools/registry";
-import { FakeClinicReader, IDS, PHONE, READER_TODAY, TOMORROW } from "./helpers/fake-clinic-reader";
+import { matchesName, matchesSpecialization, resolveDate, type ToolContext } from "../src/modules/ai/tools/registry";
+import { FakeClinicReader, IDS, READER_TODAY, TOMORROW } from "./helpers/fake-clinic-reader";
 
 const empty = (): ConversationStateValue => ({ handles: {}, entities: {}, turns: [] });
 const uuid = (n: number) => `9${String(n).padStart(7, "0")}-0000-4000-8000-000000000000`;
 
 function ctx(reader = new FakeClinicReader(), state = empty(), role: ToolContext["role"] = "receptionist"): ToolContext {
-  return { role, reader, state, today: READER_TODAY, messageDate: null, lastRead: null };
+  return { role, reader, state, today: READER_TODAY, messageDate: null };
 }
 
 describe("handles", () => {
@@ -65,90 +65,17 @@ describe("matching", () => {
     assert.ok(!matchesSpecialization("Dermatology", "heart"));
   });
 
-  it("resolveDate: the user's own words win, then the hint, then ISO, then remembered; outside the window is reported", () => {
+  it("resolveDate: the user's own words win, then the remembered date; outside the window is reported", () => {
     const c = ctx();
+    assert.equal(resolveDate(c, false), null);
+    assert.deepEqual(resolveDate(c, true), { date: READER_TODAY });
+    c.state.entities.date = "2026-12-01";
+    assert.deepEqual(resolveDate(c, true), { date: "2026-12-01" });
     c.messageDate = { kind: "date", date: TOMORROW };
-    assert.deepEqual(resolveDate(c, { date: "2026-12-01", dateHint: "parso" }, false), { date: TOMORROW });
-    c.messageDate = null;
-    assert.deepEqual(resolveDate(c, { date: "2026-12-01", dateHint: "parso" }, false), { date: "2026-11-28" });
-    assert.deepEqual(resolveDate(c, { date: "2026-12-01" }, false), { date: "2026-12-01" });
-    assert.deepEqual(resolveDate(c, { date: "2027-06-01" }, false), { outside: "2027-06-01" });
-    assert.deepEqual(resolveDate(c, { dateHint: "20 nov" }, false), { outside: "2026-11-20" });
-    assert.equal(resolveDate(c, {}, false), null);
-    assert.deepEqual(resolveDate(c, {}, true), { date: READER_TODAY });
-  });
-});
-
-describe("read tools", () => {
-  it("find_patient: handles, name and age only (no IDs, phone or date of birth)", async () => {
-    const c = ctx();
-    const result = await runReadTool(c, "find_patient", { query: "ash" });
-    assert.deepEqual(result, { patients: [{ handle: "P1", name: "Asha Verma", age: 36 }, { handle: "P2", name: "Ashok Mehta" }] });
-    const text = JSON.stringify(result);
-    for (const secret of [IDS.asha, PHONE, "1990-04-12"]) assert.ok(!text.includes(secret), secret);
-    assert.deepEqual(c.lastRead, { tool: "find_patient", handles: ["P1", "P2"] });
-  });
-
-  it("search_doctors: active doctors by name or specialization; none → the list of specializations", async () => {
-    const c = ctx();
-    assert.deepEqual(await runReadTool(c, "search_doctors", { specialization: "dil" }), { doctors: [{ handle: "D1", name: "Anita Rao", specialization: "Cardiology" }] });
-    assert.deepEqual(await runReadTool(c, "search_doctors", { name: "Sen" }), { doctors: [], specializations: ["Cardiology", "Dermatology"] });
-  });
-
-  it("check_free_times: slot handles, and the doctor and date remembered", async () => {
-    const c = ctx();
-    await runReadTool(c, "search_doctors", { name: "Rao" });
-    const result = (await runReadTool(c, "check_free_times", { doctor: "D1", dateHint: "kal" })) as { slots: { handle: string; start: string }[] };
-    assert.deepEqual(result.slots.map((s) => s.handle), ["S1", "S2", "S3", "S4"]);
-    assert.equal(c.state.entities.doctor, "D1");
-    assert.equal(c.state.entities.date, TOMORROW);
-    assert.deepEqual(resolveHandle(c.state, "S4", "slot"), { type: "slot", doctorId: IDS.rao, date: TOMORROW, startTime: "16:00" });
-  });
-
-  it("check_free_times: outside the window is reported, not read; an unknown doctor handle → ToolNotFound", async () => {
-    const reader = new FakeClinicReader();
-    const c = ctx(reader);
-    await runReadTool(c, "search_doctors", { name: "Rao" });
-    const result = await runReadTool(c, "check_free_times", { doctor: "D1", date: "2027-06-01" });
-    assert.equal((result as { problem: string }).problem, "date_outside_booking_window");
-    assert.ok(!reader.calls.includes("freeSlots"));
-    await assert.rejects(runReadTool(c, "check_free_times", { doctor: "D9" }), ToolNotFound);
-  });
-
-  it("list_appointments for a patient: upcoming only, with A and D handles; no IDs or patient names", async () => {
-    const c = ctx();
-    await runReadTool(c, "find_patient", { query: "asha" });
-    const result = await runReadTool(c, "list_appointments", { patient: "P1" });
-    assert.deepEqual(result, { appointments: [{ handle: "A1", date: TOMORROW, start: "10:00", doctor: "D1", status: "scheduled" }] });
-  });
-
-  it("day_summary: counts only", async () => {
-    const c = ctx();
-    assert.deepEqual(await runReadTool(c, "day_summary", { dateHint: "tomorrow" }), { date: TOMORROW, total: 2, byStatus: { scheduled: 2 } });
-  });
-});
-
-describe("search_doctors across scripts (plan 83)", () => {
-  const doctor = (n: number, fullName: string, specialization = "Cardiology") => ({ id: uuid(n), fullName, specialization, isActive: true });
-
-  it("finds a doctor in the other script, with the same reply fields and the one read as before", async () => {
-    const c = ctx();
-    const result = await runReadTool(c, "search_doctors", { name: "डॉक्टर राव" });
-    assert.deepEqual(result, { doctors: [{ handle: "D1", name: "Anita Rao", specialization: "Cardiology" }] });
-    assert.deepEqual((c.reader as FakeClinicReader).calls, ["listDoctors"]);
-  });
-
-  it("two doctors with the name are both returned; the specialization narrows them", async () => {
-    const reader = new FakeClinicReader();
-    reader.doctorRows = [doctor(1, "Dr. Sharma"), doctor(2, "डॉ. शर्मा", "Dermatology"), doctor(3, "Ravindra Jain"), doctor(4, "Ravi Kumar", "Dermatology")];
-    const names = async (args: Record<string, string>) => ((await runReadTool(ctx(reader), "search_doctors", args)) as { doctors: { name: string }[] }).doctors.map((d) => d.name);
-    assert.deepEqual(await names({ name: "शर्मा" }), ["डॉ. शर्मा", "Dr. Sharma"]);
-    assert.deepEqual(await names({ name: "Sharma", specialization: "skin" }), ["डॉ. शर्मा"]);
-    assert.deepEqual(await names({ name: "Ravi" }), ["Ravi Kumar"]);
-    assert.deepEqual(await names({ name: "Ravi", specialization: "heart" }), ["Ravindra Jain"]);
-  });
-
-  it("an inactive doctor is not found in either script", async () => {
-    assert.deepEqual(((await runReadTool(ctx(), "search_doctors", { name: "चित्रा सेन" })) as { doctors: unknown[] }).doctors, []);
+    assert.deepEqual(resolveDate(c, false), { date: TOMORROW });
+    c.messageDate = { kind: "date", date: "2027-06-01" };
+    assert.deepEqual(resolveDate(c, false), { outside: "2027-06-01" });
+    c.messageDate = { kind: "past", date: "2026-11-20" };
+    assert.deepEqual(resolveDate(c, false), { outside: "2026-11-20" });
   });
 });

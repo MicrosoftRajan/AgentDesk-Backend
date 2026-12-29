@@ -36,7 +36,8 @@ type Template = (v: Vars) => string;
 
 const forPatient = (v: Vars, en: string) => (v.patient ? `${en}${v.patient}` : "");
 
-/* Every key of REPLY_TEMPLATES, in all three languages. */
+/* Every key of REPLY_TEMPLATES, in all three languages. A new key needs a migration (sql/011), so for patients
+refused.medical also carries the emergency line. A clinician still has to approve that wording (plan 98). */
 export const TEMPLATES: Record<ReplyTemplateKey, Record<Language, Template>> = {
   "answer.help": {
     en: (v) =>
@@ -131,14 +132,23 @@ export const TEMPLATES: Record<ReplyTemplateKey, Record<Language, Template>> = {
     hi: (v) => (v.time ? `${v.date} को ${v.doctor} के साथ ${v.time} खाली नहीं है। इनमें से कौन सा समय?` : `${v.date} को ${v.doctor} के साथ कौन सा समय?`),
   },
   "question.which_appointment": {
-    en: (v) => (v.choices ? "Which appointment?" : `I couldn't find an upcoming appointment${forPatient(v, " for ")}.`),
-    hinglish: (v) => (v.choices ? "Kaunsa appointment?" : `${v.patient ? `${v.patient} ka ` : ""}koi upcoming appointment nahi mila.`),
-    hi: (v) => (v.choices ? "कौन सा अपॉइंटमेंट?" : `${v.patient ? `${v.patient} का ` : ""}कोई आने वाला अपॉइंटमेंट नहीं मिला।`),
+    en: (v) => (v.choices ? (v.self ? "Which of your appointments?" : "Which appointment?") : `I couldn't find an upcoming appointment${forPatient(v, " for ")}.`),
+    hinglish: (v) => (v.choices ? (v.self ? "Aapka kaunsa appointment?" : "Kaunsa appointment?") : `${v.patient ? `${v.patient} ka ` : ""}koi upcoming appointment nahi mila.`),
+    hi: (v) => (v.choices ? (v.self ? "आपका कौन सा अपॉइंटमेंट?" : "कौन सा अपॉइंटमेंट?") : `${v.patient ? `${v.patient} का ` : ""}कोई आने वाला अपॉइंटमेंट नहीं मिला।`),
   },
   "question.rephrase": {
-    en: () => "Sorry, I didn't understand that. Could you say it another way?",
-    hinglish: () => "Maaf kijiye, samajh nahi aaya. Thoda alag tarah se likhenge?",
-    hi: () => "माफ़ कीजिए, समझ नहीं आया। क्या आप इसे दूसरे तरीके से लिखेंगे?",
+    en: (v) =>
+      v.self
+        ? "Sorry, I didn't understand that. I can only help with your own visits. Could you say it in simpler words?"
+        : "Sorry, I didn't understand that. Could you say it another way?",
+    hinglish: (v) =>
+      v.self
+        ? "Maaf kijiye, samajh nahi aaya. Main sirf aapki apni visits mein madad kar sakta hoon. Thoda aasaan shabdon mein likhenge?"
+        : "Maaf kijiye, samajh nahi aaya. Thoda alag tarah se likhenge?",
+    hi: (v) =>
+      v.self
+        ? "माफ़ कीजिए, समझ नहीं आया। मैं सिर्फ़ आपकी अपनी विज़िट में मदद कर सकता हूँ। क्या आप इसे आसान शब्दों में लिखेंगे?"
+        : "माफ़ कीजिए, समझ नहीं आया। क्या आप इसे दूसरे तरीके से लिखेंगे?",
   },
   "draft.book": {
     en: (v) =>
@@ -183,19 +193,46 @@ export const TEMPLATES: Record<ReplyTemplateKey, Record<Language, Template>> = {
         : `कृपया जाँचें: ${v.patient ? `${v.patient} का ` : ""}${v.doctor} के साथ ${v.date}, ${v.time} वाला अपॉइंटमेंट रद्द करना है। मंज़ूरी के लिए भेजने और एडमिन के मंज़ूर करने तक कुछ नहीं बदलेगा।`,
   },
   "refused.out_of_scope": {
-    en: () => "I can only help with patients, doctors, free times and appointments.",
-    hinglish: () => "Main sirf patients, doctors, free time aur appointments mein madad kar sakta hoon.",
-    hi: () => "मैं सिर्फ़ मरीज़, डॉक्टर, खाली समय और अपॉइंटमेंट में मदद कर सकता हूँ।",
+    en: (v) =>
+      v.self
+        ? "I can only help with doctors, free times and your own appointments."
+        : "I can only help with patients, doctors, free times and appointments.",
+    hinglish: (v) =>
+      v.self
+        ? "Main sirf doctors, free time aur aapke apne appointments mein madad kar sakta hoon."
+        : "Main sirf patients, doctors, free time aur appointments mein madad kar sakta hoon.",
+    hi: (v) =>
+      v.self
+        ? "मैं सिर्फ़ डॉक्टर, खाली समय और आपके अपने अपॉइंटमेंट में मदद कर सकता हूँ।"
+        : "मैं सिर्फ़ मरीज़, डॉक्टर, खाली समय और अपॉइंटमेंट में मदद कर सकता हूँ।",
   },
   "refused.medical": {
-    en: () => "I can't give medical advice. Please ask a doctor.",
-    hinglish: () => "Main medical salah nahi de sakta. Kripya doctor se poochhiye.",
-    hi: () => "मैं चिकित्सा सलाह नहीं दे सकता। कृपया डॉक्टर से पूछें।",
+    en: (v) =>
+      v.self
+        ? "If this is an emergency, call 112 or go to the nearest hospital. I can't give medical advice, but I can help you find a doctor."
+        : "I can't give medical advice. Please ask a doctor.",
+    hinglish: (v) =>
+      v.self
+        ? "Agar ye emergency hai, to 112 par call kijiye ya sabse paas ke hospital jaiye. Main medical salah nahi de sakta, lekin doctor dhoondne mein madad kar sakta hoon."
+        : "Main medical salah nahi de sakta. Kripya doctor se poochhiye.",
+    hi: (v) =>
+      v.self
+        ? "अगर यह इमरजेंसी है, तो 112 पर कॉल करें या सबसे नज़दीकी अस्पताल जाएँ। मैं चिकित्सा सलाह नहीं दे सकता, लेकिन डॉक्टर ढूँढने में मदद कर सकता हूँ।"
+        : "मैं चिकित्सा सलाह नहीं दे सकता। कृपया डॉक्टर से पूछें।",
   },
   "refused.not_allowed": {
-    en: () => "That isn't something I can do for your account.",
-    hinglish: () => "Ye aapke account ke liye main nahi kar sakta.",
-    hi: () => "यह आपके खाते के लिए मैं नहीं कर सकता।",
+    en: (v) =>
+      v.self
+        ? "I can only help with your own visits, one at a time. For anyone else, please contact the clinic."
+        : "That isn't something I can do for your account.",
+    hinglish: (v) =>
+      v.self
+        ? "Main sirf aapki apni visits mein madad kar sakta hoon, ek baar mein ek. Kisi aur ke liye clinic se sampark kijiye."
+        : "Ye aapke account ke liye main nahi kar sakta.",
+    hi: (v) =>
+      v.self
+        ? "मैं सिर्फ़ आपकी अपनी विज़िट में मदद कर सकता हूँ, एक बार में एक। किसी और के लिए कृपया क्लिनिक से संपर्क करें।"
+        : "यह आपके खाते के लिए मैं नहीं कर सकता।",
   },
   "error.ai_unavailable": {
     en: () => "The assistant isn't available right now. Please try again in a little while.",

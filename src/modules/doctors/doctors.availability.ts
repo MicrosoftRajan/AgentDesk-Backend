@@ -1,5 +1,5 @@
 /* Free-slot calculation. Pure, so every rule can be tested without a database.
-Free times come only from here and the database, never from Cohere. */
+Free times come only from here and the database, never from the AI model. */
 import { minutesToTime, timeToMinutes } from "../../utils/clinic-time";
 import type { Slot } from "./doctors.types";
 

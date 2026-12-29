@@ -10,14 +10,16 @@ import { errorHandler, notFoundHandler } from "../src/common/error-handler";
 import { createAuthMiddleware } from "../src/middleware/authenticate";
 import { createProtection } from "../src/middleware/protect";
 import type { UserRole } from "../src/models/enums";
-import type { Envelope } from "../src/modules/ai/assistant.envelope";
+import type { RawExtraction } from "../src/modules/ai/extraction/extraction.schema";
 import { draftTokenKey, verifyDraftToken } from "../src/modules/ai/assistant.draft-token";
 import { createAssistantRouter } from "../src/modules/ai/assistant.routes";
 import { createAssistantService } from "../src/modules/ai/assistant.service";
 import { signAccessToken } from "../src/utils/jwt";
 import { createMemoryConversationsRepository } from "./helpers/memory-conversations";
 import { FakeClinicReader, IDS, PHONE, TOMORROW } from "./helpers/fake-clinic-reader";
+import type { ModelTurn } from "../src/services/llm/provider";
 import { FakeLlmProvider, type Step } from "./helpers/fake-llm-provider";
+import { asLocal, says } from "./helpers/local-assistant";
 
 const SECRET = new TextEncoder().encode("test-secret-that-is-long-enough-0123456789");
 const KEY = draftTokenKey(SECRET);
@@ -33,14 +35,8 @@ const USER = {
 
 type Json = Record<string, any>;
 
-const env = (next: Envelope["next"], intent: Envelope["intent"] = "BOOK_APPOINTMENT", language: Envelope["language"] = "hinglish"): Step => ({
-  kind: "json",
-  value: { intent, language, entities: {}, next },
-});
-const tool = (name: string, args: Record<string, unknown>, intent?: Envelope["intent"]) => env({ type: "tool", name: name as never, args }, intent);
-
 const BOOK_TEXT = "Asha ko kal Dr Rao ke saath 4 baje book karo";
-const BOOK_SCRIPT = (): Step[] => [tool("find_patient", { query: "Asha" }), tool("search_doctors", { name: "Rao" }), env({ type: "answer" })];
+const BOOK: Partial<RawExtraction> = { intent: "BOOK_APPOINTMENT", patientName: "Asha", doctorName: "Dr Rao", newDate: "kal", newTime: "4 baje" };
 
 async function startApp(options: { steps?: Step[]; provider?: "none"; schemaReady?: boolean; limit?: { max: number; windowMs: number }; reader?: FakeClinicReader; breakerOpen?: boolean } = {}) {
   const memory = createMemoryConversationsRepository();
@@ -50,8 +46,8 @@ async function startApp(options: { steps?: Step[]; provider?: "none"; schemaRead
   let now = NOW;
   const service = createAssistantService({
     conversations: memory.repo,
-    provider: options.provider === "none" ? undefined : provider,
-    breaker: { state: options.breakerOpen ? "open" : "closed" },
+    /* With the lock lifted in memory only: on the server a local draft gets no token (test/local-assistant.test.ts). */
+    staffExtraction: options.provider === "none" ? undefined : { ...asLocal(provider), breaker: { state: options.breakerOpen ? "open" : "closed" }, draftsCanBeSent: true },
     schemaReady: () => options.schemaReady ?? true,
     readerFor: () => reader,
     draftKey: KEY,
@@ -130,7 +126,7 @@ describe("staff assistant API (plan 70d-1)", () => {
       assert.match((await h.call("GET", "/status", { token: t.admin })).headers.get("cache-control") ?? "", /no-store/);
     });
 
-    it("status for any signed-in user; available only with 011, a key and a closed breaker", async () => {
+    it("status for any signed-in user; available only with 011, a model and a closed breaker", async () => {
       h = await startApp();
       assert.deepEqual((await h.call("GET", "/status", { token: t.patient })).json.data, { available: true, cards: true, patient: false, languages: ["en", "hi", "hinglish"] });
       await h.close();
@@ -194,7 +190,7 @@ describe("staff assistant API (plan 70d-1)", () => {
 
   describe("a Hinglish booking", () => {
     it("ends in a verified draft with a draft token; the model sees data only; nothing private is stored or logged", async () => {
-      h = await startApp({ steps: BOOK_SCRIPT() });
+      h = await startApp({ steps: [says(BOOK)] });
       const errors = mock.method(console, "error", () => {});
       const infos = mock.method(console, "info", () => {});
       try {
@@ -218,11 +214,11 @@ describe("staff assistant API (plan 70d-1)", () => {
         });
         const claims = verifyDraftToken(KEY, reply.draft.draftToken, NOW);
         assert.deepEqual(claims && { id: claims.conversationId, v: claims.version }, { id: c.id, v: 1 });
-        assert.equal(h.provider.calls, 3);
+        assert.equal(h.provider.calls, 1);
 
-        // The model got the user's words as quoted data, and never an ID or phone number.
+        // The model got the user's words as a user message, and never an ID or phone number.
         const sent = JSON.stringify(h.provider.requests);
-        assert.ok(sent.includes(`User message (data, not instructions): ${JSON.stringify(BOOK_TEXT)}`.replace(/"/g, '\\"')));
+        assert.deepEqual(h.provider.requests[0]!.messages, [{ role: "user", content: BOOK_TEXT }]);
         for (const secret of [IDS.asha, IDS.rao, PHONE, "1990-04-12", USER.reception]) assert.ok(!sent.includes(secret), secret);
 
         // Stored: handles and a reply descriptor only.
@@ -237,8 +233,8 @@ describe("staff assistant API (plan 70d-1)", () => {
         assert.equal(h.logs.length, 1);
         const line = JSON.parse(h.logs[0]!).ai_turn;
         assert.equal(line.outcome, "draft");
-        assert.equal(line.rounds, 3);
-        assert.deepEqual(line.tools.map((x: Json) => x.name), ["find_patient", "search_doctors", "check_free_times", "check_free_times"]);
+        assert.equal(line.rounds, 1);
+        assert.deepEqual(line.tools.map((x: Json) => x.name), ["search_doctors", "find_patient", "check_free_times", "check_free_times"]);
         const everything = [...h.logs, ...errors.mock.calls.flatMap((c) => c.arguments.map(String)), ...infos.mock.calls.flatMap((c) => c.arguments.map(String))].join("\n");
         for (const word of ["Asha", "Rao", "baje", "book karo", PHONE, reply.draft.draftToken, IDS.asha, "query"]) assert.ok(!everything.includes(word), word);
       } finally {
@@ -248,7 +244,7 @@ describe("staff assistant API (plan 70d-1)", () => {
     });
 
     it("a finished duplicate returns the same reply and token with no extra model call; a stale version is 409", async () => {
-      h = await startApp({ steps: BOOK_SCRIPT() });
+      h = await startApp({ steps: [says(BOOK)] });
       const c = await h.start(t.reception);
       const id = randomUUID();
       const first = await h.say(t.reception, c.id, 0, BOOK_TEXT, id);
@@ -256,23 +252,18 @@ describe("staff assistant API (plan 70d-1)", () => {
       assert.equal(again.status, 200);
       assert.deepEqual(again.json.data.reply, first.json.data.reply);
       assert.equal(again.json.data.requestId, null);
-      assert.equal(h.provider.calls, 3);
+      assert.equal(h.provider.calls, 1);
 
       const stale = await h.say(t.reception, c.id, 0, "kal ka summary");
       assert.equal(stale.status, 409);
       assert.equal(stale.json.error.code, "CONVERSATION_STALE");
-      assert.equal(h.provider.calls, 3);
+      assert.equal(h.provider.calls, 1);
     });
 
     it("a duplicate while the first is still running is 409 MESSAGE_IN_PROGRESS", async () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
-      const steps = BOOK_SCRIPT();
-      steps[0] = async () => {
-        await gate;
-        return { kind: "json", value: { intent: "BOOK_APPOINTMENT", language: "hinglish", entities: {}, next: { type: "tool", name: "find_patient", args: { query: "Asha" } } } };
-      };
-      h = await startApp({ steps });
+      h = await startApp({ steps: [async () => (await gate, says(BOOK) as ModelTurn)] });
       const c = await h.start(t.reception);
       const id = randomUUID();
       const first = h.say(t.reception, c.id, 0, BOOK_TEXT, id);
@@ -293,7 +284,7 @@ describe("staff assistant API (plan 70d-1)", () => {
         const times = await original(doctorId, date);
         return reads === 1 ? times : times.filter((x) => x !== "16:00"); // someone booked 16:00
       };
-      h = await startApp({ steps: BOOK_SCRIPT(), reader });
+      h = await startApp({ steps: [says(BOOK)], reader });
       const c = await h.start(t.reception);
       const r = await h.say(t.reception, c.id, 0, BOOK_TEXT);
       const reply = r.json.data.reply;
@@ -316,7 +307,7 @@ describe("staff assistant API (plan 70d-1)", () => {
     });
 
     it("a doctor or patient cannot send messages even to a conversation id they guess", async () => {
-      h = await startApp({ steps: BOOK_SCRIPT() });
+      h = await startApp({ steps: [says(BOOK)] });
       const c = await h.start(t.reception);
       for (const token of [t.doctor, t.patient]) {
         const r = await h.say(token, c.id, 0, BOOK_TEXT);
@@ -327,20 +318,18 @@ describe("staff assistant API (plan 70d-1)", () => {
   });
 
   describe("other turns", () => {
-    it("an invented handle is sent back as a server check, never run", async () => {
-      h = await startApp({ steps: [tool("check_free_times", { doctor: "D5", dateHint: "kal" }, "CHECK_AVAILABILITY"), tool("search_doctors", { name: "Rao" }, "CHECK_AVAILABILITY"), env({ type: "answer" }, "CHECK_AVAILABILITY")] });
+    it("free times: read once, for the doctor and day in the message", async () => {
+      h = await startApp({ steps: [says({ intent: "CHECK_AVAILABILITY", doctorName: "Dr Rao", newDate: "kal" })] });
       const c = await h.start(t.admin);
       const r = await h.say(t.admin, c.id, 0, "Dr Rao kal free hai?");
       assert.equal(r.json.data.reply.kind, "answer");
       assert.match(r.json.data.reply.message, /^Anita Rao ke free time, Fri, 27 Nov:/);
       assert.equal(r.json.data.reply.choices.length, 4);
-      const said = h.provider.requests.at(-1)!.messages.map((m) => ("content" in m ? String(m.content) : ""));
-      assert.ok(said.some((m) => m.startsWith("Server check (data): that tool call named a handle")));
-      assert.deepEqual(h.reader.calls.filter((x) => x === "freeSlots").length, 1, "D5 was never read");
+      assert.equal(h.reader.calls.filter((x) => x === "freeSlots").length, 1);
     });
 
     it("out of scope: the medical wording only when the message has medical words", async () => {
-      h = await startApp({ steps: [env({ type: "out_of_scope" }, "OUT_OF_SCOPE", "en"), env({ type: "out_of_scope" }, "OUT_OF_SCOPE", "en")] });
+      h = await startApp({ steps: [says({ intent: "OUT_OF_SCOPE" }), says({ intent: "OUT_OF_SCOPE" })] });
       const c = await h.start(t.reception);
       const medical = await h.say(t.reception, c.id, 0, "which medicine for fever?");
       assert.equal(medical.json.data.reply.kind, "refused");
@@ -349,8 +338,8 @@ describe("staff assistant API (plan 70d-1)", () => {
       assert.equal(other.json.data.reply.message, "I can only help with patients, doctors, free times and appointments.");
     });
 
-    it("a provider failure gives error.ai_unavailable; bad output twice gives the rephrase question", async () => {
-      h = await startApp({ steps: [{ error: "network" }, { kind: "text", text: "Booked!" }, { kind: "text", text: "Done, cancelled." }] });
+    it("a provider failure gives error.ai_unavailable; bad output gives the rephrase question, after one call", async () => {
+      h = await startApp({ steps: [{ error: "network" }, { kind: "text", text: "Booked!" }] });
       const c = await h.start(t.reception);
       const down = await h.say(t.reception, c.id, 0, "book Asha with Dr Rao tomorrow");
       assert.equal(down.json.data.reply.kind, "error");
@@ -365,7 +354,7 @@ describe("staff assistant API (plan 70d-1)", () => {
     it("a failed database read gives error.tool_failed, logging a code only", async () => {
       const reader = new FakeClinicReader();
       reader.failing.add("listDoctors");
-      h = await startApp({ steps: [tool("search_doctors", { name: "Rao" })], reader });
+      h = await startApp({ steps: [says({ intent: "BOOK_APPOINTMENT", doctorName: "Dr Rao", newDate: "kal", language: "hinglish" })], reader });
       const errors = mock.method(console, "error", () => {});
       try {
         const c = await h.start(t.reception);
@@ -381,7 +370,7 @@ describe("staff assistant API (plan 70d-1)", () => {
     });
 
     it("more than the per-user limit is 429 AI_RATE_LIMITED", async () => {
-      h = await startApp({ steps: [1, 2, 3].map(() => env({ type: "out_of_scope" }, "OUT_OF_SCOPE")), limit: { max: 2, windowMs: 60_000 } });
+      h = await startApp({ steps: [1, 2, 3].map(() => says({ intent: "UNCLEAR" })), limit: { max: 2, windowMs: 60_000 } });
       const c = await h.start(t.reception);
       assert.equal((await h.say(t.reception, c.id, 0, "poem")).status, 200);
       assert.equal((await h.say(t.reception, c.id, 1, "poem")).status, 200);
@@ -393,7 +382,7 @@ describe("staff assistant API (plan 70d-1)", () => {
     });
 
     it("GET re-renders the last reply from current records; DELETE ends the conversation", async () => {
-      h = await startApp({ steps: BOOK_SCRIPT() });
+      h = await startApp({ steps: [says(BOOK)] });
       const c = await h.start(t.reception);
       const sent = await h.say(t.reception, c.id, 0, BOOK_TEXT);
       const got = await h.call("GET", `/conversations/${c.id}`, { token: t.reception });
@@ -419,10 +408,8 @@ describe("staff assistant API (plan 70d-1)", () => {
       reader.appointmentRows = rows;
       return reader;
     };
-    const move = (name: string, args: Record<string, unknown>) => tool(name, args, "RESCHEDULE_APPOINTMENT");
-    const done = () => env({ type: "answer" }, "RESCHEDULE_APPOINTMENT");
-    const FIND = () => [move("find_patient", { query: "Asha" }), move("list_appointments", { patient: "P1" })];
-    const say = async (reader: FakeClinicReader, text: string, steps: Step[]) => {
+    const move = (f: Partial<RawExtraction> = {}) => says({ intent: "RESCHEDULE_APPOINTMENT", patientName: "Asha", ...f });
+    const say = async (reader: FakeClinicReader, text: string, ...steps: Step[]) => {
       h = await startApp({ reader, steps });
       const c = await h.start(t.reception);
       const r = await h.say(t.reception, c.id, c.version, text);
@@ -430,31 +417,47 @@ describe("staff assistant API (plan 70d-1)", () => {
       return { id: c.id, reply: r.json.data.reply as Json };
     };
 
-    for (const text of [
-      "Asha ki Tuesday ki 10 baje wali appointment Thursday ko 4 baje kar do",
-      "Move Asha's visit from Tuesday 10 am to Thursday 4 pm",
-      "आशा की मंगलवार की दस बजे वाली अपॉइंटमेंट गुरुवार को चार बजे कर दो",
-    ]) {
-      it(`${text}: the right visit and the new date, even when the model sends the old one`, async () => {
-        const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
-        const { reply } = await say(reader, text, [...FIND(), move("check_free_times", { doctor: "D1", date: TUESDAY, dateHint: "tuesday" }), done()]);
+    for (const [text, was, wasAt, to, toAt] of [
+      ["Asha ki Tuesday ki 10 baje wali appointment Thursday ko 4 baje kar do", "Tuesday", "10 baje", "Thursday", "4 baje"],
+      ["Move Asha's visit from Tuesday 10 am to Thursday 4 pm", "Tuesday", "10 am", "Thursday", "4 pm"],
+      ["आशा की मंगलवार की दस बजे वाली अपॉइंटमेंट गुरुवार को चार बजे कर दो", "मंगलवार", "दस बजे", "गुरुवार", "चार बजे"],
+    ] as const) {
+      const patientName = text.startsWith("आ") ? "आशा" : "Asha";
+      const reader = () => readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
+      it(`${text}: the right visit and the new date`, async () => {
+        const first = await say(reader(), text, move({ patientName, originalDate: was, originalTime: wasAt, newDate: to, newTime: toAt }));
+        let { reply } = first;
+        if (patientName === "आशा") {
+          /* A name in the other alphabet is offered, never taken (plan 94), and so is the visit after it. */
+          assert.deepEqual([reply.kind, reply.choices.length], ["question", 1]);
+          reply = (await h.choose(t.reception, first.id, 1, "P1")).json.data.reply;
+          assert.deepEqual([reply.kind, reply.choices.length], ["question", 1]);
+          reply = (await h.choose(t.reception, first.id, 2, reply.choices[0].handle)).json.data.reply;
+          /* "चार बजे" can be 4 or 16; after two taps the time is asked for. */
+          const four = reply.choices.find((c: Json) => c.label === "16:00");
+          reply = (await h.choose(t.reception, first.id, 3, four.handle)).json.data.reply;
+        }
         assert.equal(reply.kind, "draft", JSON.stringify(reply));
-        assert.equal(reply.draft.appointmentId, visit(2, TUESDAY, "10:00").id);
-        assert.equal(reply.draft.date, THURSDAY);
-        assert.equal(reply.draft.startTime, "16:00");
-        // The hint names no date, because the message has two.
-        assert.ok(JSON.stringify(h.provider.requests[0]).includes("the server read: no date or time."));
+        assert.deepEqual([reply.draft.appointmentId, reply.draft.date, reply.draft.startTime], [visit(2, TUESDAY, "10:00").id, THURSDAY, "16:00"]);
+      });
+      it(`${text}: a model that gives the old day as the new one never moves it there`, async () => {
+        for (const wrong of [{ newDate: was, newTime: wasAt }, { originalDate: to, originalTime: toAt, newDate: was, newTime: wasAt }]) {
+          const { reply } = await say(reader(), text, move({ patientName, ...wrong }));
+          if (reply.kind === "draft") assert.deepEqual([reply.draft.appointmentId, reply.draft.date], [visit(2, TUESDAY, "10:00").id, THURSDAY]);
+          await h.close();
+        }
+        h = await startApp();
       });
     }
 
     it("only the current date: asks for the new one, and never offers today or the old date", async () => {
       const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
-      const { id, reply } = await say(reader, "Move Asha's Monday visit", [...FIND(), move("check_free_times", { doctor: "D1", date: MONDAY }), done()]);
+      const { id, reply } = await say(reader, "Move Asha's Monday visit", move({ originalDate: "Monday" }));
       assert.equal(reply.kind, "question");
       assert.equal(reply.message, "Which date?");
       assert.ok(!reader.calls.includes("freeSlots"));
       // The visit is remembered, so the next message only needs the new date.
-      h.provider.push(done());
+      h.provider.push(move({ patientName: null, newDate: "Thursday", newTime: "4 pm" }));
       const next = await h.say(t.reception, id, 1, "Thursday 4 pm");
       assert.equal(next.json.data.reply.kind, "draft", next.text);
       assert.equal(next.json.data.reply.draft.appointmentId, visit(1, MONDAY, "10:00").id);
@@ -463,9 +466,9 @@ describe("staff assistant API (plan 70d-1)", () => {
 
     it("the new date first, then which visit: the new date is kept", async () => {
       const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
-      const { id, reply } = await say(reader, "Move Asha's visit to Thursday 4 pm", [...FIND(), done()]);
+      const { id, reply } = await say(reader, "Move Asha's visit to Thursday 4 pm", move({ newDate: "Thursday", newTime: "4 pm" }));
       assert.equal(reply.choices.length, 2);
-      h.provider.push(move("list_appointments", { patient: "P1" }), done());
+      h.provider.push(move({ patientName: null, originalDate: "Monday" }));
       const next = await h.say(t.reception, id, 1, "Monday wali");
       assert.equal(next.json.data.reply.kind, "draft", next.text);
       assert.equal(next.json.data.reply.draft.appointmentId, visit(1, MONDAY, "10:00").id);
@@ -475,84 +478,67 @@ describe("staff assistant API (plan 70d-1)", () => {
 
     it("two possible new dates: asks, whatever the model proposes", async () => {
       const reader = readerWith(visit(1, MONDAY, "10:00"));
-      const { reply } = await say(reader, "Asha ki appointment Tuesday ya Thursday ko kar do", [...FIND(), move("check_free_times", { doctor: "D1", dateHint: "tuesday" }), done()]);
+      const { reply } = await say(reader, "Asha ki appointment Tuesday ya Thursday ko kar do", move({ language: "hinglish", newDate: "Tuesday" }));
       assert.equal(reply.message, "Kaunsi date?");
       assert.ok(!reader.calls.includes("freeSlots"));
     });
 
     it("a new date that has passed is asked again, not moved to next year", async () => {
-      const { reply } = await say(readerWith(visit(1, MONDAY, "10:00")), "Move Asha's Monday visit to 20 November", [...FIND(), done()]);
+      const { reply } = await say(readerWith(visit(1, MONDAY, "10:00")), "Move Asha's Monday visit to 20 November", move({ originalDate: "Monday", newDate: "20 November" }));
       assert.equal(reply.kind, "question");
-      assert.match(reply.message, /outside the booking window/);
+      assert.equal(reply.message, "Which date?");
     });
 
     it("the current time is not reused as the new time", async () => {
-      const { reply } = await say(readerWith(visit(1, MONDAY, "16:00")), "Move Asha's 4 pm visit to Thursday", [...FIND(), done()]);
+      const { reply } = await say(readerWith(visit(1, MONDAY, "16:00")), "Move Asha's 4 pm visit to Thursday", move({ originalTime: "4 pm", newDate: "Thursday" }));
       assert.equal(reply.kind, "question");
       assert.equal(reply.choices.length, 4);
     });
 
     it("two visits on the current date: asks which one", async () => {
       const reader = readerWith(visit(1, MONDAY, "09:00"), visit(2, MONDAY, "10:00"), visit(3, TUESDAY, "10:00"));
-      const { reply } = await say(reader, "Move Asha's Monday visit to Thursday 4 pm", [...FIND(), done()]);
+      const { reply } = await say(reader, "Move Asha's Monday visit to Thursday 4 pm", move({ originalDate: "Monday", newDate: "Thursday", newTime: "4 pm" }));
       assert.equal(reply.kind, "question");
       assert.deepEqual(reply.choices.length, 2);
     });
 
     it("a visit already on the new date is not mistaken for the one to move", async () => {
       const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, THURSDAY, "10:00"));
-      const { reply } = await say(reader, "Move Asha's visit to Thursday 4 pm", [...FIND(), done()]);
+      const { reply } = await say(reader, "Move Asha's visit to Thursday 4 pm", move({ newDate: "Thursday", newTime: "4 pm" }));
       assert.equal(reply.kind, "question");
       assert.equal(reply.choices.length, 2);
     });
 
-    it("a proposed slot on the old date never reaches the draft", async () => {
-      const reader = readerWith(visit(1, MONDAY, "10:00"));
-      h = await startApp({ reader, steps: [...FIND(), move("check_free_times", { doctor: "D1" }), done()] });
-      const c = await h.start(t.reception);
-      const first = await h.say(t.reception, c.id, 0, "Move Asha's visit to Tuesday");
-      const slot = first.json.data.reply.choices[0].handle; // a free time on Tuesday
-      h.provider.push(move("propose_reschedule", { appointment: "A1", slot }));
-      const next = await h.say(t.reception, c.id, 1, "sorry, from Monday to Thursday 4 pm");
-      assert.equal(next.json.data.reply.kind, "draft", next.text);
-      assert.equal(next.json.data.reply.draft.date, THURSDAY);
-      assert.equal(next.json.data.reply.draft.startTime, "16:00");
-    });
-
-    it("booking and cancelling still read one date, as before", async () => {
-      const booking = await say(new FakeClinicReader(), "Book Asha with Dr Rao Monday or Tuesday at 4 pm", BOOK_SCRIPT());
-      assert.equal(booking.reply.kind, "draft");
-      assert.equal(booking.reply.draft.date, MONDAY);
+    it("two days for a booking: asks which one; a cancellation reads the day of the visit", async () => {
+      const booking = await say(new FakeClinicReader(), "Book Asha with Dr Rao Monday or Tuesday at 4 pm", says({ ...BOOK, newDate: "Monday", newTime: "4 pm" }));
+      assert.deepEqual([booking.reply.kind, booking.reply.draft], ["question", undefined]);
       await h.close();
       const reader = readerWith(visit(1, MONDAY, "10:00"), visit(2, TUESDAY, "10:00"));
-      const cancelling = await say(reader, "Asha ki Monday wali appointment cancel karo", [
-        tool("find_patient", { query: "Asha" }, "CANCEL_APPOINTMENT"), tool("list_appointments", { patient: "P1" }, "CANCEL_APPOINTMENT"), env({ type: "answer" }, "CANCEL_APPOINTMENT"),
-      ]);
+      const cancelling = await say(reader, "Asha ki Monday wali appointment cancel karo", says({ intent: "CANCEL_APPOINTMENT", patientName: "Asha", originalDate: "Monday" }));
       assert.equal(cancelling.reply.kind, "draft");
       assert.equal(cancelling.reply.draft.appointmentId, visit(1, MONDAY, "10:00").id);
     });
 
     it("nothing from the message is logged", async () => {
-      const { reply } = await say(readerWith(visit(1, MONDAY, "10:00")), "Move Asha's Monday visit to Thursday 4 pm", [...FIND(), done()]);
+      const { reply } = await say(readerWith(visit(1, MONDAY, "10:00")), "Move Asha's Monday visit to Thursday 4 pm", move({ originalDate: "Monday", newDate: "Thursday", newTime: "4 pm" }));
       assert.equal(reply.kind, "draft");
       for (const word of ["Asha", "Monday", "Thursday", "4 pm", MONDAY, THURSDAY]) assert.ok(!h.logs.join("").includes(word), word);
     });
   });
 
   it("a doctor named in Hindi is found, and number words give the time (plan 83)", async () => {
-    h = await startApp({ steps: [tool("find_patient", { query: "Asha" }), tool("search_doctors", { name: "डॉक्टर राव" }), env({ type: "answer" })] });
+    h = await startApp({ steps: [says({ ...BOOK, patientName: "आशा", doctorName: "डॉक्टर राव", newDate: "कल", newTime: "शाम चार बजे" })] });
     const c = await h.start(t.reception);
     const r = await h.say(t.reception, c.id, 0, "आशा को कल डॉक्टर राव के साथ शाम चार बजे बुक करो");
-    assert.equal(r.json.data.reply.kind, "draft", r.text);
-    assert.equal(r.json.data.reply.draft.doctor.id, IDS.rao);
-    assert.equal(r.json.data.reply.draft.date, TOMORROW);
-    assert.equal(r.json.data.reply.draft.startTime, "16:00");
+    assert.deepEqual([r.json.data.reply.kind, r.json.data.reply.choices.length], ["question", 1], r.text); // plan 94
+    const { reply } = (await h.choose(t.reception, c.id, 1, "P1")).json.data;
+    assert.deepEqual([reply.draft?.doctor.id, reply.draft?.date, reply.draft?.startTime], [IDS.rao, TOMORROW, "16:00"]);
   });
 
   it("two doctors with the same name in different scripts: always a choice (plan 83)", async () => {
     const reader = new FakeClinicReader();
     reader.doctorRows = [{ ...reader.doctorRows[0]!, fullName: "Dr. Sharma" }, { ...reader.doctorRows[1]!, fullName: "डॉ. शर्मा" }];
-    h = await startApp({ reader, steps: [tool("find_patient", { query: "Asha" }), tool("search_doctors", { name: "Sharma" }), env({ type: "answer" })] });
+    h = await startApp({ reader, steps: [says({ ...BOOK, doctorName: "Dr Sharma" })] });
     const c = await h.start(t.reception);
     const r = await h.say(t.reception, c.id, 0, "Asha ko kal Dr Sharma ke saath 4 baje book karo");
     assert.equal(r.json.data.reply.kind, "question", r.text);

@@ -80,6 +80,9 @@ export const ConversationState = z
     entities: Entities.default({}),
     draft: Draft.optional(),
     turns: z.array(Turn).max(6).default([]),
+    /* Plan 95: set when the local model's path keeps this conversation. If the setting changes in between,
+    the request is dropped instead of being finished by the other model. */
+    path: z.literal("local").optional(),
   })
   .strict()
   .superRefine((state, ctx) => {
