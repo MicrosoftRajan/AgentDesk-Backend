@@ -28,12 +28,16 @@ export function createModelGate(maxWaiting: number = MAX_WAITING, residency?: Re
   const waiting: Waiter[] = [];
   const stop = new AbortController();
   let running = false;
+  /* Plan 105: no request runs, the manager is stopping or loading a model. The first who waits runs next, so one more
+  may wait. */
+  let tidying = false;
   let closed = false;
   let onIdle: (() => void) | undefined;
 
   /* The first of the best rank: the order of arrival within a rank stays. */
   const first = () => waiting.reduce<Waiter | undefined>((a, b) => (a && RANK[a.priority] <= RANK[b.priority] ? a : b), undefined);
   const next = () => {
+    tidying = false;
     const best = first();
     if (best) {
       waiting.splice(waiting.indexOf(best), 1);
@@ -47,7 +51,8 @@ export function createModelGate(maxWaiting: number = MAX_WAITING, residency?: Re
   const isFull = (priority: Priority) => {
     if (priority === "speech") return false;
     const models = waiting.filter((w) => w.priority !== "speech");
-    return models.length >= maxWaiting || (priority === "patient" && maxWaiting > 1 && models.filter((w) => w.priority === "patient").length >= maxWaiting - 1);
+    const places = maxWaiting + (tidying ? 1 : 0);
+    return models.length >= places || (priority === "patient" && maxWaiting > 1 && models.filter((w) => w.priority === "patient").length >= places - 1);
   };
 
   const myTurn = (priority: Priority, signal?: AbortSignal): Promise<void> => {
@@ -80,11 +85,13 @@ export function createModelGate(maxWaiting: number = MAX_WAITING, residency?: Re
   const endTurn = (model: ModelName): void => {
     if (!residency) return next();
     const best = first();
+    tidying = true;
     void residency.done(model, best && (best.priority === "speech" ? "whisper" : "qwen")).finally(next);
   };
   residency?.attach((job) => {
     if (running || closed) return;
     running = true;
+    tidying = true;
     void job().catch(() => undefined).finally(next);
   });
 

@@ -266,6 +266,16 @@ describe("when something goes wrong (plan 105)", () => {
     const third = code(s.clinic.complete(request()));
     assert.deepEqual(await Promise.all([first, patient, third]), ["ok", "ok", "ok"]);
   });
+  it("stopping or loading a model ahead takes nobody's place: three people still fit, a fourth doesn't", async () => {
+    for (const idleMs of [0, 60_000]) {
+      const s = make({ idleMs, loadMs: 30 });
+      if (idleMs === 0) await s.clinic.complete(request()); // Qwen is being stopped now
+      else await s.hear(); // Whisper is being stopped and Qwen loaded
+      const all = [s.clinic, s.patient, s.clinic, s.clinic].map((who) => code(who.complete(request())));
+      assert.deepEqual(await Promise.all(all), ["ok", "ok", "ok", "busy"], `idle ${idleMs}`);
+      assert.equal(s.world.most, 1);
+    }
+  });
   it("an overdue recording ends Whisper, which frees the turn", async () => {
     const s = make();
     s.world.answerMs = 5_000;
