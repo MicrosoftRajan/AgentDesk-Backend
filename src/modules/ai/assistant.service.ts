@@ -66,6 +66,8 @@ export type AssistantDeps = {
   draftKey: Buffer;
   clock: () => Date;
   timeZone: string;
+  /* Plan 105: longer when the server loads the model itself. */
+  turnBudgetMs?: number;
   limit?: { max: number; windowMs: number };
   /* One line per turn, counts and codes only. Defaults to console.info. */
   log?: (line: string) => void;
@@ -423,7 +425,7 @@ export function createAssistantService(deps: AssistantDeps) {
       const message = normalizeMessage(text, today);
       if (message.language) ctx.language = message.language;
       ctx.messageDate = message.date;
-      const signal = AbortSignal.timeout(TURN_BUDGET_MS);
+      const signal = AbortSignal.timeout(deps.turnBudgetMs ?? TURN_BUDGET_MS);
 
       const openIntent = conversation.step === "idle" || otherPath ? null : conversation.intent;
       const asPatient = caller.role === "patient" ? await readAsPatient(ctx, text, openIntent) : null;

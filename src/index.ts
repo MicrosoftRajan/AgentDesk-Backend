@@ -31,8 +31,10 @@ import { createActionsSweeper } from "./modules/ai/actions.sweeper";
 import { readAiSchemaReady } from "./modules/ai/assistant.availability";
 import { draftTokenKey } from "./modules/ai/assistant.draft-token";
 import { createDrizzleConversationsRepository } from "./modules/ai/conversations.repository";
-import { createLocalRuntime, describeAi, LOCAL_DOCTOR_QUESTIONS_ENABLED } from "./services/llm/select";
+import { createLocalRuntime, describeAi } from "./services/llm/select";
 import { parseAiEnv, removedAiSettings, type AiEnv } from "./config/ai-env";
+import { cleanUpLeftovers } from "./services/ai-runtime/model-process";
+import { createModelManager } from "./services/ai-runtime/resource-manager";
 import { createAsrHealthMonitor } from "./modules/asr/asr.health";
 import { createAsrService } from "./modules/asr/asr.service";
 import { createWhisperServerProvider } from "./services/asr/whisper-server.adapter";
@@ -91,7 +93,20 @@ const emailSender = createResendSender({ apiKey: authEnv.RESEND_API_KEY, from: a
 // Plan 70d (Q1): migration 011 is a soft requirement. Without it the assistant answers 503 and every
 // other route works as before.
 void assertSchemaReady(database.db).then(
-  async () => start(await readAiSchemaReady(database.db)),
+  async () => {
+    const aiSchemaReady = await readAiSchemaReady(database.db);
+    // Plan 105: a model left behind by a killed server is stopped, and any other program on the ports refused.
+    if (aiEnv.local && aiEnv.managed) {
+      try {
+        const stopped = await cleanUpLeftovers();
+        if (stopped > 0) console.info(`[ai-runtime] stopped ${stopped} model(s) left behind`);
+      } catch (error) {
+        console.error(`[ai-runtime] ${error instanceof Error ? error.message : "couldn't start"}`);
+        return void database.close().finally(() => process.exit(1));
+      }
+    }
+    start(aiSchemaReady);
+  },
   (error: unknown) => {
     // Only our own fixed message, or an error code: never a connection string or row data.
     console.error(error instanceof SchemaOutdatedError ? error.message : `Database schema check failed: ${errorCode(error)}`);
@@ -102,9 +117,14 @@ void assertSchemaReady(database.db).then(
 function start(aiSchemaReady: boolean) {
 // Plan 100: staff, patients and doctors share one local model, one queue and one circuit breaker, and the model's
 // health is checked every 10 seconds. No LOCAL_LLM_URL → the AI routes answer 503. There is no other provider.
-const localRuntime = aiEnv.local && createLocalRuntime(aiEnv.local, { monitor: (provider) => createAsrHealthMonitor({ provider, intervalMs: 10_000 }) });
+// Plan 104: testUnlock is true only with the throwaway database of the local test app (config/ai-env.ts).
+const testUnlock = aiEnv.local !== undefined && aiEnv.testUnlock;
+// Plan 105: with AI_MANAGED_MODELS=1 this server loads Whisper and Qwen itself, one at a time.
+const manager = aiEnv.local && aiEnv.managed ? createModelManager({ idleMs: aiEnv.managed.idleMs }) : undefined;
+if (manager) process.on("exit", manager.killNow);
+const localRuntime = aiEnv.local && createLocalRuntime(aiEnv.local, { manager, unlocked: testUnlock, monitor: (provider) => createAsrHealthMonitor({ provider, intervalMs: 10_000 }) });
 localRuntime?.start();
-console.info(describeAi(localRuntime !== undefined, aiEnv.realData));
+console.info(describeAi(localRuntime !== undefined, aiEnv.realData, testUnlock, aiEnv.local !== undefined && aiEnv.realPatients));
 const ignored = removedAiSettings(process.env);
 if (ignored) console.warn(ignored);
 const aiConversations = createDrizzleConversationsRepository(database.db);
@@ -128,6 +148,7 @@ const asr = createAsrService({
   maxSeconds: env.ASR_MAX_SECONDS,
   timeoutMs: env.ASR_TIMEOUT_MS,
   patientSurface: () => env.AI_PATIENT_ASSISTANT,
+  ...(manager ? { health: { start: () => undefined, stop: () => undefined, healthy: manager.available } } : {}),
 });
 asr.start();
 const authRepo = createDrizzleAuthRepository(database.db);
@@ -162,7 +183,7 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     summary: {
       audit: createDrizzleSummaryAuditRepository(database.db),
       local: localRuntime?.doctors,
-      questions: LOCAL_DOCTOR_QUESTIONS_ENABLED,
+      questions: localRuntime?.doctorQuestions ?? false,
       prescriptions: createDrizzlePrescriptionsRepository(database.db),
       reports: medicalRecords.repo,
       clock: () => new Date(),
@@ -201,6 +222,7 @@ startServer(env, [{ name: "database pool", run: database.close }], {
     schemaReady: () => aiSchemaReady,
     // Plan 70g (Q3): the patient surface stays closed unless AI_PATIENT_ASSISTANT=1.
     patientSurface: () => env.AI_PATIENT_ASSISTANT,
+    turnBudgetMs: localRuntime?.turnBudgetMs,
     draftKey: draftTokenKey(authEnv.JWT_SECRET),
     clock: () => new Date(),
     // Plan 70d-2: approval cards (also needs sql/011).

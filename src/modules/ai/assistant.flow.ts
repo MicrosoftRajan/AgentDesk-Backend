@@ -28,6 +28,8 @@ export type FlowContext = ToolContext & {
   timeOptions: string[];
   /* Plan 98, patients only: what the message says about the visit to cancel or move. */
   said?: Said;
+  /* Plan 103, patients only: they asked for visits that are over. */
+  past?: boolean;
   /* Runs a read the flow needs itself, recording it in the request metrics. */
   track: <T>(name: ToolName, run: () => Promise<T>) => Promise<T>;
 };
@@ -261,14 +263,15 @@ async function listAppointments(ctx: FlowContext): Promise<ReplyDescriptor> {
   const own = ctx.role === "patient"; // no date means every upcoming visit, not only today's
   const when = resolveDate(ctx, !patient && !own);
   const date = when ? ("date" in when ? when.date : when.outside) : undefined;
+  const past = own && ctx.past === true && !date;
   const rows = await ctx.track("list_appointments", () =>
-    ctx.reader.listAppointments({ patientId: patient?.id, date, upcomingOnly: (!!patient || own) && !date }),
+    ctx.reader.listAppointments(past ? { pastOnly: true } : { patientId: patient?.id, date, upcomingOnly: (!!patient || own) && !date }),
   );
   const handles = rows.slice(0, MAX_ROWS).map((a) => {
     assignHandle(state, { type: "doctor", id: a.doctorId });
     return assignHandle(state, { type: "appointment", id: a.id });
   });
-  return reply(ctx, "answer.appointments", { args: { patient: patient ? state.entities.patient : undefined, date, count: handles.length }, choices: handles });
+  return reply(ctx, "answer.appointments", { args: { patient: patient ? state.entities.patient : undefined, date, toDate: past ? ctx.today : undefined, count: handles.length }, choices: handles });
 }
 
 async function daySummary(ctx: FlowContext): Promise<ReplyDescriptor> {

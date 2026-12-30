@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseAiEnv, removedAiSettings } from "../src/config/ai-env";
-import { backendEnv, blockers, webEnv } from "../scripts/dev-local-ai";
+import { backendEnv, blockers, readOptions, webEnv } from "../scripts/dev-local-ai";
 import { doctorSeedSql, openDays, seedSql } from "../scripts/dev-local-ai-seed";
 
 const shell = {
@@ -33,6 +33,30 @@ describe("the local AI setup (plan 96)", () => {
   it("shows the live assistant, never sample data", () => {
     const env = webEnv(shell);
     assert.deepEqual([env.EXPO_PUBLIC_AI_ASSISTANT, env.EXPO_PUBLIC_DEMO_DATA, env.EXPO_PUBLIC_PATIENT_AI], ["1", "0", "0"]);
+  });
+  it("--all --unlock opens the locks, and only then (plan 104)", () => {
+    const env = backendEnv(shell, db, "all", true);
+    const parsed = parseAiEnv(env, 8 * 1024 ** 3);
+    assert.deepEqual([parsed.local && parsed.testUnlock, env.AI_TEST_UNLOCK, env.ASR_URL], [true, "1", "http://127.0.0.1:8090"]);
+    for (const mode of ["staff", "patient", "doctor", "all"] as const) {
+      const locked = backendEnv({ ...shell, AI_TEST_UNLOCK: "1" }, db, mode);
+      const off = parseAiEnv(locked);
+      assert.deepEqual([off.local && off.testUnlock, "AI_TEST_UNLOCK" in locked], [false, false]);
+    }
+    assert.deepEqual(readOptions(["--all", "--unlock"]), { mode: "all", unlock: true, mic: true, managed: true });
+    assert.deepEqual(readOptions(["--all", "--unlock", "--no-mic"]), { mode: "all", unlock: true, mic: false, managed: true });
+    assert.equal("ASR_URL" in backendEnv(shell, db, "all", true, false), false);
+    assert.deepEqual([readOptions([]), readOptions(["--all"])], [{ mode: "staff", unlock: false, mic: false, managed: true }, { mode: "all", unlock: false, mic: false, managed: true }]);
+    for (const wrong of [["--unlock"], ["--patient", "--unlock"], ["--unlock", "--all"], ["--all", "--unlock", "--x"], ["--x"], ["--all", "--no-mic"]]) assert.throws(() => readOptions(wrong));
+  });
+  it("the backend loads the models one at a time, except with --both-loaded (plan 105)", () => {
+    const managed = parseAiEnv(backendEnv(shell, db, "all", true), 8 * 1024 ** 3);
+    assert.deepEqual(managed.local && managed.managed, { idleMs: 60_000 });
+    const both = backendEnv(shell, db, "all", true, true, false);
+    assert.equal("AI_MANAGED_MODELS" in both, false);
+    assert.deepEqual(readOptions(["--all", "--unlock", "--both-loaded"]), { mode: "all", unlock: true, mic: true, managed: false });
+    assert.deepEqual(readOptions(["--both-loaded"]), { mode: "staff", unlock: false, mic: false, managed: false });
+    assert.throws(() => readOptions(["--both-loaded", "--all"]));
   });
   it("ignores battery power only", () => assert.deepEqual(blockers(["the Mac isn't plugged in", "Whisper is running"]), ["Whisper is running"]));
   it("puts visits on the next open days in India", () => {

@@ -1,15 +1,15 @@
 /* Plan 90: what the real-model scripts share: starting llama-server, keeping its raw replies, and
 watching this Mac's memory. For local development with synthetic sentences only. Not part of the running
 server: no database, no action, no other provider. */
-import { execFile, execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
+import { LIMITS, parseFootprint, parseSwap, readSample, stopReason, type Sample } from "../src/services/ai-runtime/memory";
+import { AI_DIR, launchModel, MODELS, type ModelSpec } from "../src/services/ai-runtime/model-process";
 
-const run = promisify(execFile);
+export { AI_DIR };
 export const LLM_URL = "http://127.0.0.1:8080";
-export const AI_DIR = path.resolve(__dirname, "../../AgentDesk-AI");
+export const WHISPER_URL = "http://127.0.0.1:8090";
 
 /* ---- Raw replies ----------------------------------------------------------------------------------- */
 
@@ -49,66 +49,27 @@ export function watchFetch(inner: typeof fetch = fetch): { fetch: typeof fetch; 
 /* ---- The server ------------------------------------------------------------------------------------ */
 
 export type Server = { pid: number; readyMs: number; stop: () => Promise<void> };
-export async function startServer(context: 2048 | 4096): Promise<Server> {
-  const began = Date.now();
+/* Plan 105: the same start and stop as the server's own (src/services/ai-runtime). */
+async function startModel(spec: ModelSpec, env: NodeJS.ProcessEnv): Promise<Server> {
   let log = "";
-  const child = spawn("bash", [path.join(AI_DIR, "server/start-llama-server.sh")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LLM_CONTEXT: String(context) } });
-  for (const out of [child.stdout, child.stderr]) out.on("data", (d: Buffer) => (log = (log + d.toString()).slice(-4000)));
-  const running = () => child.exitCode === null && child.signalCode === null;
+  const model = launchModel(spec, { extraEnv: env, onOutput: (text) => (log = (log + text).slice(-4000)) });
   const stop = async () => {
-    if (!running()) return;
-    const gone = once(child, "exit");
-    child.kill("SIGTERM");
-    if ((await Promise.race([gone, sleep(10_000, "slow")])) === "slow") {
-      child.kill("SIGKILL");
-      await gone;
-    }
+    if (!(await model.stop(10_000))) throw new Error(`${spec.name} couldn't be stopped`);
   };
-  while (Date.now() - began < 120_000) {
-    if (!running()) throw new Error(`llama-server didn't start: ${log.trim().split("\n").at(-1) ?? "no message"}`);
-    if (await fetch(`${LLM_URL}/health`).then((r) => r.status === 200, () => false)) return { pid: child.pid!, readyMs: Date.now() - began, stop };
-    await sleep(100);
+  try {
+    return { readyMs: await model.ready(), pid: model.pid!, stop };
+  } catch (error) {
+    await stop();
+    throw new Error(`${error instanceof Error ? error.message : "failed"}: ${log.trim().split("\n").at(-1) || "no message"}`);
   }
-  await stop();
-  throw new Error("llama-server wasn't ready in 2 minutes");
 }
+export const startServer = (context: 2048 | 4096): Promise<Server> => startModel(MODELS.qwen, { ...process.env, LLM_CONTEXT: String(context) });
+/* Plan 104: speech-to-text, with the same start script the README uses. */
+export const startWhisper = (): Promise<Server> => startModel(MODELS.whisper, process.env);
 
 /* ---- Memory ---------------------------------------------------------------------------------------- */
 
-const SIZE: Record<string, number> = { B: 1 / 1e9, K: 1024 / 1e9, KB: 1024 / 1e9, M: 1024 ** 2 / 1e9, MB: 1024 ** 2 / 1e9, G: 1024 ** 3 / 1e9, GB: 1024 ** 3 / 1e9 };
-const inGb = (m: RegExpExecArray | null) => (m ? Number(m[1]) * SIZE[m[2]!]! : null);
-/* `sysctl vm.swapusage`: "total = 4096.00M  used = 3261.75M  free = 834.25M  (encrypted)" */
-export const parseSwap = (text: string): number | null => inGb(/used = ([\d.]+)([BKMG])/.exec(text));
-/* `footprint -p <pid>`: "llama-server [123]: 64-bit    Footprint: 740 MB (16384 bytes per page)" */
-export const parseFootprint = (text: string): number | null => inGb(/Footprint: ([\d.]+) (B|KB|MB|GB)/.exec(text));
-
-export type Sample = { at: number; swapGb: number | null; freePercent: number | null; footprintGb: number | null; cpuPercent: number | null };
-/* pid null: the server isn't up yet. Asking about process 0 would measure the macOS kernel. */
-export async function readSample(pid: number | null): Promise<Sample> {
-  const read = (file: string, args: string[]) => run(file, args).then((r) => r.stdout, () => "");
-  const ofServer = (file: string, args: string[]) => (pid === null ? Promise.resolve("") : read(file, [...args, String(pid)]));
-  const [swap, level, footprint, cpu] = await Promise.all([
-    read("/usr/sbin/sysctl", ["-n", "vm.swapusage"]),
-    read("/usr/sbin/sysctl", ["-n", "kern.memorystatus_level"]),
-    ofServer("/usr/bin/footprint", ["-p"]),
-    ofServer("/bin/ps", ["-o", "%cpu=", "-p"]),
-  ]);
-  const number = (s: string) => (/^\s*\d+(\.\d+)?\s*$/.test(s) ? Number(s) : null);
-  return { at: Date.now(), swapGb: parseSwap(swap), freePercent: number(level), footprintGb: parseFootprint(footprint), cpuPercent: number(cpu) };
-}
-
-export const LIMITS = Object.freeze({ swapGrowthGb: 1.5, freePercent: 5, lowForMs: 30_000 });
-/* Says why a run has to stop, or null. Swap counts from the first sample, taken before the model loads. */
-export function stopReason(samples: readonly Sample[], limits = LIMITS): string | null {
-  const start = samples.find((s) => s.swapGb !== null)?.swapGb;
-  const last = samples.at(-1);
-  if (!last) return null;
-  if (start != null && last.swapGb !== null && last.swapGb - start > limits.swapGrowthGb) return `swap grew by more than ${limits.swapGrowthGb} GB`;
-  const lastOk = samples.map((s) => s.freePercent === null || s.freePercent >= limits.freePercent).lastIndexOf(true);
-  const lowSince = samples[lastOk + 1];
-  if (lowSince && last.at - lowSince.at >= limits.lowForMs) return `free memory stayed under ${limits.freePercent}% for ${limits.lowForMs / 1000} s`;
-  return null;
-}
+export { LIMITS, parseFootprint, parseSwap, readSample, stopReason, type Sample };
 
 export type Peaks = { samples: number; peakFootprintGb: number | null; swapStartGb: number | null; swapPeakGb: number | null; lowestFreePercent: number | null; peakCpuPercent: number | null };
 export function peaks(samples: readonly Sample[]): Peaks {
@@ -124,7 +85,7 @@ export class Monitor {
   private pid: number | null = null;
   private stopped = false;
   private loop: Promise<void> | null = null;
-  constructor(private readonly read: (pid: number | null) => Promise<Sample> = readSample, private readonly everyMs = 1000) {}
+  constructor(private readonly read: (pid: number | null) => Promise<Sample> = readSample, private readonly everyMs = 1000, private readonly limits: { swapGrowthGb: number; freePercent: number; lowForMs: number } = LIMITS) {}
   /* The first sample is the state before the model loads. */
   async start(): Promise<void> {
     this.samples.push(await this.read(this.pid));
@@ -139,7 +100,7 @@ export class Monitor {
     this.pid = pid;
   }
   reason(): string | null {
-    return stopReason(this.samples);
+    return stopReason(this.samples, this.limits);
   }
   async stop(): Promise<Peaks> {
     this.stopped = true;

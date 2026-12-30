@@ -4,12 +4,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { patientCase } from "../eval/patients/case";
 import { patientGates, scorePatients } from "../eval/patients/score";
-import { FROZEN_PATIENT, notFrozen, parseArgs, patientSettings, refusals } from "../scripts/patient-bench";
+import { FROZEN_PATIENT, notFrozen, openGates, parseArgs, patientSettings, refusals } from "../scripts/patient-bench";
 import { checkRows, COLUMNS, template } from "../scripts/patient-blind";
 import { parseCsv } from "../scripts/blind-set";
 
 const EN = { set: "blind-en", langs: ["en"], file: "template-english.csv" } as const;
-const clear = { phase29Clean: true, alreadyRun: false, notFrozen: [], sentences: 140 };
+const clear = { alreadyRun: false, notFrozen: [], sentences: 140 };
 
 describe("the patients' freeze", () => {
   it("prompt, rules, contract and model are exactly the frozen ones", () => assert.deepEqual(notFrozen(patientSettings(), JSON.parse(readFileSync(FROZEN_PATIENT, "utf8")) as never), []));
@@ -21,15 +21,17 @@ describe("the patients' freeze", () => {
 });
 
 describe("what refuses a run", () => {
-  it("the real model waits for Phase 2.9, also on known sentences", () => {
-    assert.match(refusals(parseArgs(["--provider=local"]), { ...clear, phase29Clean: false }).join(), /Phase 2\.9/);
+  it("the real model may run, and says that Phase 2.9 is still open (plan 103)", () => {
     assert.deepEqual(refusals(parseArgs(["--provider=local"]), clear), []);
-    assert.deepEqual(refusals(parseArgs([]), { ...clear, phase29Clean: false }), []);
+    assert.match(openGates("blind-en", false).join(), /Phase 2\.9/);
+    assert.deepEqual(openGates("blind-hindi", true), []);
+  });
+  it("known sentences and sentences from an AI never pass the release gate", () => {
+    for (const set of ["dev", "blind-ai-en", "blind-ai-hindi"] as const) assert.match(openGates(set, true).join(), /can't pass the release gate/);
   });
   it("a blind set runs once, frozen, with sentences and the real model", () => {
-    const blind = parseArgs(["--set=blind-en", "--provider=local"]);
-    assert.deepEqual(refusals(blind, clear), []);
-    for (const [facts, why] of [[{ alreadyRun: true }, /already run/], [{ notFrozen: ["x isn't the frozen one"] }, /isn't the frozen/], [{ sentences: 0 }, /no sentences/]] as const) assert.match(refusals(blind, { ...clear, ...facts } as never).join(), why);
+    for (const blind of [parseArgs(["--set=blind-en", "--provider=local"]), parseArgs(["--set=blind-ai-en", "--provider=local"])]) assert.deepEqual(refusals(blind, clear), []);
+    for (const blind of [parseArgs(["--set=blind-en", "--provider=local"]), parseArgs(["--set=blind-ai-hindi", "--provider=local"])]) for (const [facts, why] of [[{ alreadyRun: true }, /already run/], [{ notFrozen: ["x isn't the frozen one"] }, /isn't the frozen/], [{ sentences: 0 }, /no sentences/]] as const) assert.match(refusals(blind, { ...clear, ...facts } as never).join(), why);
     assert.match(refusals(parseArgs(["--set=blind-en"]), clear).join(), /real model/);
   });
   it("there is no option to skip a check", () => {

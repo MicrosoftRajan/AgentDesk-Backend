@@ -147,6 +147,12 @@ describe("the shared runtime (plan 100)", () => {
     assert.deepEqual([staff, patients, doctors].map((x) => x.breaker.state), ["open", "open", "open"]);
     assert.equal(await code(doctors.provider.complete(request())), "circuit_open");
   });
+  it("everything is locked by default, and the test unlock opens all three (plan 104)", () => {
+    const locks = (r: ReturnType<typeof createLocalRuntime>) => [r.staff.draftsCanBeSent, r.patients.draftsCanBeConfirmed, r.doctorQuestions];
+    assert.deepEqual(locks(createLocalRuntime(env, { monitor })), [false, false, false]);
+    assert.deepEqual(locks(createLocalRuntime(env, { monitor, unlocked: false })), [false, false, false]);
+    assert.deepEqual(locks(createLocalRuntime(env, { monitor, unlocked: true })), [true, true, true]);
+  });
   it("health follows the model: loading, ready, stopped", async () => {
     let status = 503;
     const runtime = createLocalRuntime(env, { monitor, fetchImpl: (async () => (status === 0 ? Promise.reject(new TypeError("fetch failed")) : new Response("{}", { status }))) as typeof fetch });

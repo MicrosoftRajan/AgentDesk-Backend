@@ -17,7 +17,7 @@ import type { Issue } from "../extraction/extraction.validate";
 import { validatePatientExtraction, type PatientRequest, type PatientResult } from "../extraction/patient.contract";
 import { checkIntent, saidAboutVisit, type PatientReading, type Refusal } from "../extraction/patient.gate";
 import { PATIENT_PROMPT, PATIENT_PROMPT_VERSION } from "../extraction/patient.prompt";
-import { namesVisit, type Known } from "../extraction/patient.rules";
+import { namesVisit, saysPastVisit, type Known } from "../extraction/patient.rules";
 import type { ReplyDescriptor } from "../reply-descriptor";
 import { nameWords } from "../tools/names";
 import { answerRequest, ask, continueWithoutModel, kindOfDoctor, optionsOf, question, rememberWhen, startFresh, type TurnInput } from "./extraction-turn";
@@ -102,6 +102,7 @@ export async function runPatientTurn(ctx: FlowContext, local: PatientExtraction,
       input.note(`refused:${result.reason}`);
       return fixedReply(REFUSED[result.reason], ctx.language);
     case "read":
+      ctx.past = result.intent === "LIST_APPOINTMENTS" && saysPastVisit(plain);
       return answerRequest(ctx, result.intent, raw, input, plain);
     case "ready":
     case "unresolved":

@@ -152,7 +152,7 @@ export function createAsrService(deps: AsrServiceDeps) {
         const audio = await prepareAudio(bytes!, contentType, { ffmpegPath: deps.ffmpegPath, maxSeconds: deps.maxSeconds, tmpRoot: deps.tmpRoot, signal });
         // Past the deadline or shutting down: never send a new request to whisper-server.
         if (signal.aborted) throw new AudioError("aborted");
-        const result = await provider!.transcribe({ wav: audio.wav, language });
+        const result = await provider!.transcribe({ wav: audio.wav, language, signal });
         const final = finalizeTranscript(result.text);
         return {
           transcript: final.text,

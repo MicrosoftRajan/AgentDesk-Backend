@@ -19,6 +19,7 @@
     "patient:bench": "tsx scripts/patient-bench.ts",
     "patient:blind": "tsx scripts/patient-blind.ts",
     "doctor:bench": "tsx scripts/doctor-bench.ts",
+    "runtime:bench": "tsx scripts/runtime-bench.ts",
     "mixed:bench": "tsx scripts/mixed-bench.ts",
     "doctor:blind": "tsx scripts/doctor-blind.ts",
     "chat:blind": "tsx scripts/blind-conversations.ts",

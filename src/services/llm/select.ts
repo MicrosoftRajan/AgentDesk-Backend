@@ -1,9 +1,13 @@
 /* Plans 91, 98, 99 and 100: the only place that turns the AI settings into providers for staff, patients and
 doctors. All of them use Qwen on this computer: one model, one queue, one circuit breaker, one health check.
-There is no other provider and no fallback: when the model fails, the request fails. */
+There is no other provider and no fallback: when the model fails, the request fails.
+
+Plan 104: the three constants below stay false. `unlocked` opens them for one running server, and only
+config/ai-env.ts may set it, after checking that the database is the throwaway one of the local test app. */
 import type { LocalLlmEnv } from "../../config/local-llm-env";
 import { createLocalProvider, localHealth } from "./local.adapter";
-import { createModelGate, type ModelGate } from "./one-at-a-time";
+import type { ModelManager } from "../ai-runtime/resource-manager";
+import { createModelGate, MAX_WAITING, type ModelGate } from "./one-at-a-time";
 import type { LlmProvider } from "./provider";
 import { CircuitBreaker, withResilience } from "./resilience";
 
@@ -33,7 +37,13 @@ export type LocalExtraction = {
 export type StaffExtraction = LocalExtraction & { draftsCanBeSent: boolean };
 export type PatientExtraction = LocalExtraction & { draftsCanBeConfirmed: boolean };
 
-type Shared = { gate: ModelGate; breaker: CircuitBreaker; healthy?: () => boolean };
+type Shared = { gate: ModelGate; breaker: CircuitBreaker; healthy?: () => boolean; deadlineMs?: number };
+
+/* Plan 105: when the server loads the models itself, a message may have to wait for that too. The model still gets
+no more than LOCAL_LLM_TIMEOUT_MS to answer. */
+export const MANAGED_DEADLINE_MS = 60_000;
+/* Leaves time to stop a model before server.ts ends the process after 10 s. */
+const MANAGED_GRACE_MS = 4_000;
 
 /* `shared` comes from the runtime below; a script that uses one of the three alone leaves it out. */
 export const createStaffExtraction = (env: LocalLlmEnv, fetchImpl?: typeof fetch, shared?: Shared): StaffExtraction => ({ ...createLocal(env, "clinic", fetchImpl, shared), draftsCanBeSent: LOCAL_DRAFTS_CAN_BE_SENT });
@@ -45,7 +55,7 @@ function createLocal(env: LocalLlmEnv, priority: "clinic" | "patient", fetchImpl
   const { maxTokens, temperature, ...settings } = env;
   const { breaker, healthy } = shared;
   /* One call per message: a second one would only double the load on a slow or busy model. */
-  const provider = withResilience(shared.gate.model(createLocalProvider(settings, fetchImpl), priority), { breaker, retry: false });
+  const provider = withResilience(shared.gate.model(createLocalProvider(settings, fetchImpl), priority), { breaker, retry: false, deadlineMs: shared.deadlineMs });
   return { provider, breaker, ...(healthy ? { healthy } : {}), maxTokens, temperature };
 }
 
@@ -54,6 +64,9 @@ export type LocalRuntime = {
   staff: StaffExtraction;
   patients: PatientExtraction;
   doctors: LocalExtraction;
+  doctorQuestions: boolean;
+  /* The time one message may take, waiting and loading included. Undefined: the default. */
+  turnBudgetMs?: number;
   /* Speech-to-text goes through it too, so the two models take turns. */
   gate: ModelGate;
   start(): void;
@@ -61,26 +74,33 @@ export type LocalRuntime = {
   drain(): Promise<void>;
 };
 
-export function createLocalRuntime(env: LocalLlmEnv, options: { monitor: (target: { health: () => Promise<boolean> }) => HealthMonitor; fetchImpl?: typeof fetch; graceMs?: number }): LocalRuntime {
-  const { fetchImpl } = options;
-  const gate = createModelGate();
+export function createLocalRuntime(env: LocalLlmEnv, options: { unlocked?: boolean; monitor: (target: { health: () => Promise<boolean> }) => HealthMonitor; fetchImpl?: typeof fetch; graceMs?: number; manager?: ModelManager }): LocalRuntime {
+  const { fetchImpl, manager, unlocked = false } = options;
+  const gate = createModelGate(MAX_WAITING, manager);
   const monitor = options.monitor({ health: () => localHealth(env.baseUrl, fetchImpl, env.fromDocker) });
-  const shared: Shared = { gate, breaker: new CircuitBreaker(), healthy: () => monitor.healthy() };
+  const shared: Shared = { gate, breaker: new CircuitBreaker(), healthy: manager ? manager.available : () => monitor.healthy(), ...(manager ? { deadlineMs: MANAGED_DEADLINE_MS } : {}) };
   return {
-    staff: createStaffExtraction(env, fetchImpl, shared),
-    patients: createPatientExtraction(env, fetchImpl, shared),
+    staff: { ...createStaffExtraction(env, fetchImpl, shared), draftsCanBeSent: LOCAL_DRAFTS_CAN_BE_SENT || unlocked },
+    patients: { ...createPatientExtraction(env, fetchImpl, shared), draftsCanBeConfirmed: LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED || unlocked },
     doctors: createDoctorLocal(env, fetchImpl, shared),
+    doctorQuestions: LOCAL_DOCTOR_QUESTIONS_ENABLED || unlocked,
+    ...(manager ? { turnBudgetMs: MANAGED_DEADLINE_MS } : {}),
     gate,
-    start: () => monitor.start(),
+    /* A model that is loaded when it is needed has no health to ask for. */
+    start: () => void (manager ?? monitor.start()),
     drain: async () => {
       monitor.stop();
-      await gate.close(options.graceMs);
+      manager?.closing();
+      await gate.close(options.graceMs ?? (manager ? MANAGED_GRACE_MS : undefined));
+      if (manager && !(await manager.close())) throw new Error("a model couldn't be stopped");
     },
   };
 }
 
 /* For the start-up log. No setting's value. */
-export const describeAi = (on: boolean, realData = false): string =>
+export const describeAi = (on: boolean, realData = false, testUnlock = false, realPatients = false): string =>
   !on
     ? "[ai] off: LOCAL_LLM_URL isn't set"
-    : `[ai] local model on, ${realData ? "REAL DATA allowed (LOCAL_LLM_REAL_DATA), patients' assistant off" : "development only"}: drafts can't be sent or confirmed`;
+    : testUnlock
+      ? "[ai] local model on, TEST UNLOCK: made-up data only; drafts can be sent and confirmed, doctors can ask questions"
+      : `[ai] local model on, ${realData ? `REAL DATA allowed (LOCAL_LLM_REAL_DATA), patients' assistant ${realPatients ? "ON, not validated" : "off"}` : "development only"}: drafts can't be sent or confirmed`;

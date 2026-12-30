@@ -42,7 +42,8 @@ export type ClinicReader = {
   listDoctors(): Promise<DoctorRow[]>;
   /* Free start times for one doctor and date (computeFreeSlots, the same rules as booking). */
   freeSlots(doctorId: string, date: string): Promise<string[]>;
-  listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean }): Promise<AppointmentRow[]>;
+  /* pastOnly (plan 103): visits that have started, newest first, without cancelled and moved ones. */
+  listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean; pastOnly?: boolean }): Promise<AppointmentRow[]>;
   /* Appointment counts by status for one date. */
   daySummary(date: string): Promise<{ total: number; byStatus: Partial<Record<AppointmentStatus, number>> }>;
   patients(ids: string[]): Promise<PatientRow[]>;
@@ -53,6 +54,8 @@ export type ClinicReader = {
 export const MAX_ROWS = 10;
 export const MAX_HINDI_NAMES = 500;
 const DAY_SUMMARY_PAGE = 100;
+/* More than is shown, because cancelled and moved visits are left out afterwards. */
+const PAST_PAGE = 100;
 
 /* Text from the database that reaches the model or a reply: no control characters, capped. */
 export const cleanName = (text: string) => text.replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -68,6 +71,10 @@ const toRow = (a: AppointmentView): AppointmentRow => ({
   patientName: a.patient ? cleanName(a.patient.fullName) : null,
   rescheduledFrom: a.rescheduledFrom ?? null,
 });
+
+const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+export const isPastVisit = (a: Pick<AppointmentRow, "date" | "startTime" | "status">, now: { date: string; minutes: number }): boolean =>
+  a.status !== "cancelled" && a.status !== "rescheduled" && (a.date < now.date || (a.date === now.date && minutesOf(a.startTime) <= now.minutes));
 
 /* Lookups by ID that may legitimately miss (deleted, or not visible to this caller) drop the row. */
 async function each<T>(ids: string[], read: (id: string) => Promise<T>): Promise<T[]> {
@@ -125,6 +132,10 @@ export function createServiceClinicReader(deps: {
 
     async listAppointments(filter) {
       const today = now().date;
+      if (filter.pastOnly) {
+        const { appointments } = await deps.appointments.list(caller, { page: 1, pageSize: PAST_PAGE, order: "desc", patientId: filter.patientId, to: today });
+        return appointments.map(toRow).filter((a) => isPastVisit(a, now())).slice(0, MAX_ROWS);
+      }
       const { appointments } = await deps.appointments.list(caller, {
         page: 1,
         pageSize: MAX_ROWS,

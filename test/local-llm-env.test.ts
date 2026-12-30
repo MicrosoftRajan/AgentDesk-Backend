@@ -93,7 +93,7 @@ describe("only this computer (plan 88)", () => {
 describe("the example file (plan 88)", () => {
   it("the settings are optional: .env.example has them commented out", () => {
     const lines = readFileSync(join(__dirname, "../.env.example"), "utf8").split("\n").filter((l) => /LOCAL_LLM_\w+=/.test(l));
-    assert.equal(lines.length, 7);
+    assert.equal(lines.length, 8);
     assert.ok(lines.every((l) => l.startsWith("# ")));
   });
 });

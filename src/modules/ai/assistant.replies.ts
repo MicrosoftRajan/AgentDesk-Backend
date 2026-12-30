@@ -30,6 +30,8 @@ export type Vars = {
   self?: boolean;
   /* Plan 70g, answer.committed only: what the saved record shows happened. */
   done?: "booked" | "moved" | "cancelled";
+  /* Plan 103, answer.appointments only: the list holds visits that are over (the reply carries toDate). */
+  past?: boolean;
 };
 
 type Template = (v: Vars) => string;
@@ -64,9 +66,9 @@ export const TEMPLATES: Record<ReplyTemplateKey, Record<Language, Template>> = {
     hi: (v) => (v.choices ? `${v.date} को ${v.doctor} के खाली समय:` : `${v.date} को ${v.doctor} का कोई खाली समय नहीं है।`),
   },
   "answer.appointments": {
-    en: (v) => (v.choices ? `Appointments${forPatient(v, " for ")}${v.date ? ` on ${v.date}` : ""}:` : "I couldn't find any appointments."),
-    hinglish: (v) => (v.choices ? `${v.patient ? `${v.patient} ke ` : ""}appointments${v.date ? `, ${v.date}` : ""}:` : "Koi appointment nahi mila."),
-    hi: (v) => (v.choices ? `${v.patient ? `${v.patient} के ` : ""}अपॉइंटमेंट${v.date ? `, ${v.date}` : ""}:` : "कोई अपॉइंटमेंट नहीं मिला।"),
+    en: (v) => (v.past ? (v.choices ? "Your previous appointments:" : "I couldn't find any previous appointments.") : v.choices ? `Appointments${forPatient(v, " for ")}${v.date ? ` on ${v.date}` : ""}:` : "I couldn't find any appointments."),
+    hinglish: (v) => (v.past ? (v.choices ? "Aapke pichhle appointments:" : "Koi pichhla appointment nahi mila.") : v.choices ? `${v.patient ? `${v.patient} ke ` : ""}appointments${v.date ? `, ${v.date}` : ""}:` : "Koi appointment nahi mila."),
+    hi: (v) => (v.past ? (v.choices ? "आपके पिछले अपॉइंटमेंट:" : "कोई पिछला अपॉइंटमेंट नहीं मिला।") : v.choices ? `${v.patient ? `${v.patient} के ` : ""}अपॉइंटमेंट${v.date ? `, ${v.date}` : ""}:` : "कोई अपॉइंटमेंट नहीं मिला।"),
   },
   "answer.day_summary": {
     en: (v) => `${v.date}: ${v.count ?? 0} appointment(s).`,
@@ -371,6 +373,7 @@ export async function renderReply(input: {
     choices: choices.length,
     ...(self ? { self } : {}),
     ...(done ? { done } : {}),
+    ...(d.template === "answer.appointments" && args.toDate ? { past: true } : {}),
   };
 
   let message: string;

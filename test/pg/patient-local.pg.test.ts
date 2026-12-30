@@ -71,6 +71,19 @@ describe("patient assistant on the local model, on PostgreSQL (plan 98)", { skip
     assert.doesNotMatch(JSON.stringify(free.choices), /"10:00"|"10:30"/);
   });
 
+  it("previous visits are the caller's own, newest first, without cancelled ones (plan 103)", async () => {
+    const s = build(false);
+    await pg.admin(`insert into public.appointments (patient_id, doctor_id, appointment_date, start_time, end_time, status, booked_by) values
+      ('${IDS.patients.a}', '${IDS.doctors.rao}', '2026-11-10', '09:00', '09:30', 'completed', '${IDS.users.reception}'),
+      ('${IDS.patients.a}', '${IDS.doctors.rao}', '2026-11-20', '12:00', '12:30', 'no_show', '${IDS.users.reception}'),
+      ('${IDS.patients.a}', '${IDS.doctors.rao}', '2026-11-21', '13:00', '13:30', 'cancelled', '${IDS.users.reception}'),
+      ('${IDS.patients.b}', '${IDS.doctors.rao}', '2026-11-19', '14:00', '14:30', 'completed', '${IDS.users.reception}')`);
+    for (const [who, times] of [[a, ["12:00", "09:00"]], [b, ["14:00"]]] as const) {
+      const { reply } = await s.say(who, "Show my previous appointments", { intent: "LIST_APPOINTMENTS" });
+      assert.deepEqual([reply.message, reply.choices!.map((c) => /\d\d:\d\d/.exec(c.label)![0])], ["Your previous appointments:", times]);
+    }
+  });
+
   it("whatever a wrong model says about B, A gets nothing of B's, and nothing changes", async () => {
     const s = build(true);
     const before = await visits();

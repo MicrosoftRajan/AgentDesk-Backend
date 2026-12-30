@@ -96,7 +96,7 @@ class Reader extends FakeClinicReader {
       patientId: a.patientId, patientName: a.patientId ? name(this.patientRows, a.patientId) : null, rescheduledFrom: a.rescheduledFrom ?? null,
     }));
   }
-  override async listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean }) {
+  override async listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean; pastOnly?: boolean }) {
     this.refresh();
     return super.listAppointments(filter);
   }

@@ -9,7 +9,7 @@
 4. The transcripts, which stay in memory, are sent to the assistant as if the person had read and sent them.
 A wrong draft fails the run. A question is counted. Prints names of cases and numbers, never a transcript.
 The second part waits for the English blind set to be run without a safety failure (plan 97). */
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -25,11 +25,9 @@ import type { ConversationCase, WantedDraft } from "../eval/conversations/case";
 import { play } from "../eval/conversations/run-conversation";
 import { FakeAuthRepository } from "../test/helpers/fake-auth-repository";
 import { englishBlindIsClean } from "./blind-gate";
-import { AI_DIR, LLM_URL, Monitor, preflight, readFacts, readSample, startServer, type Server } from "./llm-lab";
+import { LLM_URL, Monitor, preflight, readFacts, readSample, startServer, startWhisper, WHISPER_URL } from "./llm-lab";
 
-const WHISPER_URL = "http://127.0.0.1:8090";
 const SECRET = new TextEncoder().encode("test-secret-that-is-long-enough-0123456789");
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 type Spoken = { id: string; language: ConversationCase["language"]; hint: "en" | "hi"; voice: string; category: ConversationCase["category"]; says: string[]; keys?: string[]; want: WantedDraft | null; also?: WantedDraft[] };
 const FOUR: WantedDraft = { action: "book", patient: "Rohan Malhotra", doctor: "Anita Rao", date: "2026-11-30", time: "16:00" };
@@ -66,28 +64,6 @@ export function heardKeys(keys: readonly string[], texts: readonly string[]): { 
     ` ${t.toLowerCase().replace(/’/g, "'").replace(/\b([ap])\.\s?m\b\.?/g, "$1m").replace(/(\d):00\b/g, "$1").replace(/(\d)\s*([ap]m)\b/g, "$1 $2").replace(/'s\b/g, "").replace(/[^\p{L}\p{N}']+/gu, " ").replace(/\b[a-z]+\b/g, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w)).trim()} `;
   const all = tidy(texts.join(" . "));
   return { heard: keys.filter((k) => all.includes(tidy(k))).length, of: keys.length };
-}
-
-async function startWhisper(): Promise<Server> {
-  const began = Date.now();
-  const child = spawn("bash", [path.join(AI_DIR, "server/start-whisper-server.sh")], { stdio: "ignore" });
-  const running = () => child.exitCode === null && child.signalCode === null;
-  const stop = async () => {
-    if (!running()) return;
-    const gone = once(child, "exit");
-    child.kill("SIGTERM");
-    if ((await Promise.race([gone, sleep(10_000).then(() => "slow")])) === "slow") {
-      child.kill("SIGKILL");
-      await gone;
-    }
-  };
-  while (Date.now() - began < 120_000) {
-    if (!running()) throw new Error("whisper-server didn't start: run AgentDesk-AI/server/start-whisper-server.sh to see why");
-    if (await fetch(`${WHISPER_URL}/health`).then((r) => r.status === 200, () => false)) return { pid: child.pid!, readyMs: Date.now() - began, stop };
-    await sleep(200);
-  }
-  await stop();
-  throw new Error("whisper-server wasn't ready in 2 minutes");
 }
 
 const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", ...args], { stdio: "ignore" });

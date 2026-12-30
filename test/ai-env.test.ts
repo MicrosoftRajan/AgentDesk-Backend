@@ -1,7 +1,7 @@
 /* Plan 100: LOCAL_LLM_URL switches the AI on, when it is refused, what each of the three gets, and that nothing
 in the server can ask a hosted model. Replaces the tests of AI_STAFF_, AI_PATIENT_ and AI_DOCTOR_PROVIDER. */
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, it, mock } from "node:test";
 import { parseAiEnv, removedAiSettings } from "../src/config/ai-env";
@@ -9,7 +9,7 @@ import { EnvValidationError } from "../src/config/env";
 import type { LocalLlmEnv } from "../src/config/local-llm-env";
 import { localHealth } from "../src/services/llm/local.adapter";
 import { isLlmError } from "../src/services/llm/provider";
-import { createDoctorLocal, createPatientExtraction, createStaffExtraction, describeAi, LOCAL_DOCTOR_QUESTIONS_ENABLED, LOCAL_DRAFTS_CAN_BE_SENT, LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED } from "../src/services/llm/select";
+import { createDoctorLocal, createLocalRuntime, createPatientExtraction, createStaffExtraction, describeAi, LOCAL_DOCTOR_QUESTIONS_ENABLED, LOCAL_DRAFTS_CAN_BE_SENT, LOCAL_PATIENT_DRAFTS_CAN_BE_CONFIRMED } from "../src/services/llm/select";
 
 const good = {
   LOCAL_LLM_URL: "http://127.0.0.1:8080",
@@ -89,6 +89,55 @@ describe("the one AI setting (plan 100)", () => {
       mock.restoreAll();
     });
     it("the start-up line says so", () => assert.match(describeAi(true, true), /REAL DATA.*drafts can't be sent or confirmed/));
+  });
+  describe("real data for patients (plan 102)", () => {
+    const real = { ...good, NODE_ENV: "production", DATABASE_URL: "postgres://app:secret-pw@db.abc.supabase.co:5432/postgres", LOCAL_LLM_URL: "http://host.docker.internal:8080", LOCAL_LLM_REAL_DATA: "1", AI_PATIENT_ASSISTANT: "1" };
+    const patients = (source: Record<string, string | undefined>) => ((e) => e.local !== undefined && e.realPatients)(parseAiEnv(source, 4 * GB));
+    it("needs a switch of its own", () => {
+      for (const off of [undefined, "", "0", "true", "yes"]) assert.match(refusal({ ...real, LOCAL_LLM_REAL_DATA_PATIENTS: off }), /AI_PATIENT_ASSISTANT/);
+      assert.equal(patients({ ...real, LOCAL_LLM_REAL_DATA_PATIENTS: "1" }), true);
+    });
+    it("doesn't replace the other switches, and says nothing about patients who are off", () => {
+      assert.equal(refusal({ ...real, LOCAL_LLM_REAL_DATA_PATIENTS: "1", LOCAL_LLM_REAL_DATA: "0" }).split("\n").length, 3);
+      assert.equal(patients({ ...real, LOCAL_LLM_REAL_DATA_PATIENTS: "1", AI_PATIENT_ASSISTANT: "0" }), false);
+      assert.match(refusal({ ...real, LOCAL_LLM_REAL_DATA_PATIENTS: "1", AI_TEST_UNLOCK: "1" }), /AI_TEST_UNLOCK can't be used/);
+    });
+    it("all three locks stay on", () => {
+      const env = parseAiEnv({ ...real, LOCAL_LLM_REAL_DATA_PATIENTS: "1" }, 4 * GB).local!;
+      const runtime = createLocalRuntime(env, { monitor: () => ({ start() {}, stop() {}, healthy: () => true }) });
+      assert.deepEqual([runtime.staff.draftsCanBeSent, runtime.patients.draftsCanBeConfirmed, runtime.doctorQuestions], [false, false, false]);
+    });
+    it("the start-up line says so", () => {
+      assert.match(describeAi(true, true, false, true), /REAL DATA.*patients' assistant ON, not validated: drafts can't be sent or confirmed/);
+      assert.match(describeAi(true, true), /patients' assistant off/);
+    });
+  });
+  describe("the test unlock (plan 104)", () => {
+    const test = { ...good, DATABASE_URL: "postgresql://agentdesk_app:secret-pw@127.0.0.1:5555/agentdesk_local", AI_TEST_UNLOCK: "1", AI_PATIENT_ASSISTANT: "1", ASR_URL: "http://127.0.0.1:8090" };
+    const unlocked = (source: Record<string, string | undefined>) => ((e) => e.local !== undefined && e.testUnlock)(parseAiEnv(source, 8 * GB));
+    it("only with 1, and with the throwaway database; it also allows Whisper next to Qwen on 8 GB", () => {
+      assert.equal(unlocked(test), true);
+      for (const off of [undefined, "", "0", "true", "yes"]) assert.equal(unlocked({ ...test, ASR_URL: undefined, AI_TEST_UNLOCK: off }), false);
+      assert.match(refusal({ ...test, AI_TEST_UNLOCK: "0" }), /ASR_URL/);
+    });
+    const elsewhere = ["postgres://app:secret-pw@db.abc.supabase.co:5432/agentdesk_local", "postgres://app:secret-pw@127.0.0.1:5432/postgres", "postgres://app:secret-pw@127.0.0.1:5432/agentdesk_local2", "postgres://app:secret-pw@localhost:5432/agentdesk_local", "postgres://app:secret-pw@127.0.0.1/agentdesk_local?host=db.abc.supabase.co", "postgres://app:secret-pw@127.0.0.1/agentdesk_local?port=6543", "secret-pw", undefined];
+    for (const [i, url] of elsewhere.entries())
+      it(`refuses another database (${i + 1}), without repeating it`, () => {
+        const message = refusal({ ...test, DATABASE_URL: url });
+        assert.match(message, /AI_TEST_UNLOCK needs the throwaway database/);
+        assert.doesNotMatch(message, /secret-pw|supabase\.co/);
+      });
+    it("refuses real data and production", () => {
+      assert.match(refusal({ ...test, LOCAL_LLM_REAL_DATA: "1" }), /AI_TEST_UNLOCK can't be used with LOCAL_LLM_REAL_DATA/);
+      assert.match(refusal({ ...test, NODE_ENV: "production" }), /AI_TEST_UNLOCK is refused/);
+    });
+    it("no Docker file sets it", () => {
+      for (const file of ["../docker-compose.yml", "../docker-compose.qwen.yml", "Dockerfile"]) {
+        const path = join(__dirname, "..", file);
+        if (existsSync(path)) assert.doesNotMatch(readFileSync(path, "utf8"), /AI_TEST_UNLOCK/, file); // the compose files live outside this repository
+      }
+    });
+    it("the start-up line says so", () => assert.match(describeAi(true, false, true), /TEST UNLOCK: made-up data only/));
   });
   it("speech-to-text and the language model need 16 GB together", () => {
     const both = { ...good, ASR_URL: "http://127.0.0.1:8090" };

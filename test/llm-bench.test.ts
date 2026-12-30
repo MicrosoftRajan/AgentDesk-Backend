@@ -277,7 +277,7 @@ describe("boundaries (plan 90)", () => {
   it("the scripts use only the local model, the eval and the extraction code", () => {
     for (const file of ["llm-bench.ts", "llm-lab.ts", "llm-smoke.ts"]) {
       const code = readFileSync(path.join(__dirname, "../scripts", file), "utf8");
-      for (const m of code.matchAll(/^import (?!type)[^;]*from "([^"]+)"/gm)) assert.match(m[1]!, /^node:|^\.\/llm-lab$|^\.\.\/eval\/extraction\/|^\.\.\/src\/(config\/local-llm-env|modules\/ai\/extraction\/extraction\.(request|prompt)|services\/llm\/local\.adapter)$/, `${file}: ${m[1]}`);
+      for (const m of code.matchAll(/^import (?!type)[^;]*from "([^"]+)"/gm)) assert.match(m[1]!, /^node:|^\.\/llm-lab$|^\.\.\/eval\/extraction\/|^\.\.\/src\/(config\/local-llm-env|modules\/ai\/extraction\/extraction\.(request|prompt)|services\/llm\/local\.adapter|services\/ai-runtime\/(memory|model-process))$/, `${file}: ${m[1]}`);
       const urls = [...code.matchAll(/https?:\/\/[^\s"'`)]+/g)].map((m) => m[0]);
       for (const url of urls) assert.match(url, /^http:\/\/127\.0\.0\.1(:8080)?/, file);
     }
