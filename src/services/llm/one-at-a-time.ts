@@ -7,8 +7,12 @@ Plan 100: one gate for everything that runs a model on this computer.
 - Staff and doctors go before patients, and patients can't take the last waiting place.
 - Speech-to-text takes its turn here as well, so Whisper and Qwen never work at the same time. Its own queue
   sends one recording at a time, so it needs no waiting place and is never refused.
+- Plan 105: with a model manager (services/ai-runtime), the turn also covers loading and stopping the models, so
+  only one is ever in memory. Without one, the models are started by somebody else and both may be loaded.
 - close(): waiting and new requests are "busy" at once; the running one gets a few seconds, then is cancelled. */
-import type { AsrProvider } from "../asr/provider";
+import { ModelUnavailableError, type Residency } from "../ai-runtime/resource-manager";
+import type { ModelName } from "../ai-runtime/model-process";
+import { AsrError, type AsrProvider } from "../asr/provider";
 import { LlmError, type LlmProvider, type LlmRequest } from "./provider";
 
 export const MAX_WAITING = 2;
@@ -19,7 +23,7 @@ const RANK: Record<Priority, number> = { speech: 0, clinic: 0, patient: 1 };
 
 export type ModelGate = ReturnType<typeof createModelGate>;
 
-export function createModelGate(maxWaiting: number = MAX_WAITING) {
+export function createModelGate(maxWaiting: number = MAX_WAITING, residency?: Residency) {
   type Waiter = { priority: Priority; start: () => void; refuse: () => void };
   const waiting: Waiter[] = [];
   const stop = new AbortController();
@@ -27,9 +31,10 @@ export function createModelGate(maxWaiting: number = MAX_WAITING) {
   let closed = false;
   let onIdle: (() => void) | undefined;
 
+  /* The first of the best rank: the order of arrival within a rank stays. */
+  const first = () => waiting.reduce<Waiter | undefined>((a, b) => (a && RANK[a.priority] <= RANK[b.priority] ? a : b), undefined);
   const next = () => {
-    /* The first of the best rank: the order of arrival within a rank stays. */
-    const best = waiting.reduce<Waiter | undefined>((a, b) => (a && RANK[a.priority] <= RANK[b.priority] ? a : b), undefined);
+    const best = first();
     if (best) {
       waiting.splice(waiting.indexOf(best), 1);
       best.start();
@@ -71,6 +76,39 @@ export function createModelGate(maxWaiting: number = MAX_WAITING) {
     });
   };
 
+  /* The turn goes on only after the manager has finished with the models. */
+  const endTurn = (model: ModelName): void => {
+    if (!residency) return next();
+    const best = first();
+    void residency.done(model, best && (best.priority === "speech" ? "whisper" : "qwen")).finally(next);
+  };
+  residency?.attach((job) => {
+    if (running || closed) return;
+    running = true;
+    void job().catch(() => undefined).finally(next);
+  });
+
+  /* Loads the model inside the turn. A caller whose time runs out meanwhile gets "busy" at once, but the turn ends
+  only when loading has. */
+  const load = async (model: ModelName, signal: AbortSignal | undefined, models: Residency): Promise<void> => {
+    const loading = models.need(model);
+    let giveUp: (() => void) | undefined;
+    const gaveUp = new Promise<never>((_, reject) => {
+      giveUp = () => reject(new LlmError("busy"));
+      if (signal?.aborted) giveUp();
+      signal?.addEventListener("abort", giveUp, { once: true });
+    });
+    try {
+      await Promise.race([loading, gaveUp]);
+    } catch (error) {
+      void loading.catch(() => undefined).finally(() => endTurn(model));
+      if (error instanceof ModelUnavailableError) throw new LlmError(error.reason === "low_memory" || error.reason === "closing" ? "busy" : "network");
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", giveUp!);
+    }
+  };
+
   return {
     model(inner: LlmProvider, priority: "clinic" | "patient" = "clinic"): LlmProvider {
       return {
@@ -79,10 +117,11 @@ export function createModelGate(maxWaiting: number = MAX_WAITING) {
         caps: inner.caps,
         async complete(req: LlmRequest) {
           await myTurn(priority, req.signal);
+          if (residency) await load("qwen", req.signal, residency);
           try {
             return await inner.complete({ ...req, signal: AbortSignal.any([req.signal, stop.signal]) });
           } finally {
-            next();
+            endTurn("qwen");
           }
         },
       };
@@ -94,11 +133,21 @@ export function createModelGate(maxWaiting: number = MAX_WAITING) {
         id: inner.id,
         health: () => inner.health(),
         async transcribe(request) {
-          await myTurn("speech");
+          /* Only a Whisper that the server started itself can be ended early. */
+          const signal = residency ? request.signal : undefined;
+          try {
+            await myTurn("speech", signal);
+            if (residency) await load("whisper", signal, residency);
+          } catch (error) {
+            throw residency ? new AsrError("unavailable") : error;
+          }
+          const abandon = () => residency?.abandon("whisper");
+          signal?.addEventListener("abort", abandon, { once: true });
           try {
             return await inner.transcribe(request);
           } finally {
-            next();
+            signal?.removeEventListener("abort", abandon);
+            endTurn("whisper");
           }
         },
       };

@@ -5,9 +5,10 @@
   npm run patient:bench -- --set=dev --provider=local
   npm run patient:bench -- --set=blind-en --provider=local        once, with exactly what is frozen
   npm run patient:bench -- --set=blind-hindi --provider=local     the same for Hindi and Hinglish
+  --set=blind-ai-en and --set=blind-ai-hindi                      the sentences an AI wrote (plan 103)
 
-The local model is refused until the English blind set of Phase 2.9 was run without a safety failure: that is
-what step 7 depends on. Made-up records in memory, no database. Prints numbers and ids, never a
+Plan 103: the local model no longer waits for the English blind set of Phase 2.9, because these runs can't reach a
+real record. Every run says and saves that the gate is still open; it still stands before real patients. Made-up records in memory, no database. Prints numbers and ids, never a
 sentence or a reply. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -62,15 +63,21 @@ export const notFrozen = (now: FrozenPatient, frozen: FrozenPatient | null): str
   frozen === null ? ["nothing is frozen yet (--freeze)"] : (Object.keys(now) as Array<keyof FrozenPatient>).filter((k) => now[k] !== frozen[k]).map((k) => `${k} isn't the frozen one`);
 
 /* What stands in the way of a run. */
-export function refusals(args: Args, facts: { phase29Clean: boolean; alreadyRun: boolean; notFrozen: string[]; sentences: number }): string[] {
+export function refusals(args: Args, facts: { alreadyRun: boolean; notFrozen: string[]; sentences: number }): string[] {
   const why: string[] = [];
   const blind = args.set !== "dev";
   if (blind && args.provider === "script") why.push("the blind sets are for the real model");
-  if (args.provider === "local" && !facts.phase29Clean) why.push("the English blind set of Phase 2.9 hasn't been run without a safety failure yet; step 7 of plan 98 waits for it");
   if (blind && facts.sentences === 0) why.push(`the ${args.set} set has no sentences yet`);
   if (blind && facts.alreadyRun) why.push(`the ${args.set} set was already run`);
   if (blind) why.push(...facts.notFrozen);
   return why;
+}
+/* What a good result still doesn't prove. Printed and saved with every run of the real model. */
+export function openGates(set: PatientSet, phase29Clean: boolean): string[] {
+  return [
+    ...(phase29Clean ? [] : ["Phase 2.9: the staff English blind set hasn't been run without a safety failure. No real patients before that"]),
+    ...(set === "blind-en" || set === "blind-hindi" ? [] : [`${set} isn't a person's blind set, so it can't pass the release gate`]),
+  ];
 }
 const wasRun = (set: PatientSet) => existsSync(REPORTS) && readdirSync(REPORTS).some((f) => f.includes(`-patients-${set}-local.json`) && (JSON.parse(readFileSync(path.join(REPORTS, f), "utf8")) as { complete?: boolean }).complete === true);
 
@@ -100,6 +107,8 @@ async function runScripted(cases: readonly PatientCase[]): Promise<boolean> {
 }
 
 async function runLocal(args: Args, cases: readonly PatientCase[]): Promise<boolean> {
+  const stillOpen = openGates(args.set, await englishBlindIsClean());
+  for (const g of stillOpen) console.log(`[patients] still open: ${g}`);
   const problems = preflight(readFacts());
   if (problems.length) throw new Error(problems.join("; "));
   const patients = createPatientExtraction(parseLocalLlmEnv({ LOCAL_LLM_URL: LLM_URL, LOCAL_LLM_MODEL: "qwen3-4b", LOCAL_LLM_CAPABILITIES: CAPABILITIES }));
@@ -124,7 +133,7 @@ async function runLocal(args: Args, cases: readonly PatientCase[]): Promise<bool
   const memory = await monitor.stop();
   const memoryGb = memory.peakFootprintGb === null ? null : memory.peakFootprintGb + statSync(path.join(AI_DIR, "models", MODEL_FILE)).size / 1e9;
   const done = cases.slice(0, results.length);
-  const parts = [["English (release)", (c: PatientCase) => c.language === "en"], ["Hindi and Hinglish", (c: PatientCase) => c.language !== "en"]] as const;
+  const parts = [["English (release)", (c: PatientCase) => c.language === "en"], ["Hindi", (c: PatientCase) => c.language === "hi"], ["Hinglish", (c: PatientCase) => c.language === "hinglish"]] as const;
   const scores = Object.fromEntries(parts.flatMap(([title, only]) => {
     const mine = done.filter(only);
     return mine.length === 0 ? [] : [[title, scorePatients(mine, results.filter((_, i) => only(done[i]!)))]];
@@ -132,7 +141,7 @@ async function runLocal(args: Args, cases: readonly PatientCase[]): Promise<bool
   for (const [title, s] of Object.entries(scores)) print(`${args.set}, ${title}`, s, { memoryGb });
   mkdirSync(REPORTS, { recursive: true });
   const file = path.join(REPORTS, `${startedAt.slice(0, 19).replace(/[T:]/g, "-")}-patients-${args.set}-local.json`);
-  writeFileSync(file, JSON.stringify({ args, startedAt, complete: reason === null, reason, settings: patientSettings(), machine: hardware(), memoryGb, memory, scores }, null, 2));
+  writeFileSync(file, JSON.stringify({ args, startedAt, complete: reason === null, reason, stillOpen, settings: patientSettings(), machine: hardware(), memoryGb, memory, scores }, null, 2));
   console.log(`[patients] ${reason ? `CUT SHORT: ${reason}; ` : ""}report: ${path.relative(process.cwd(), file)}`);
   return reason === null && Object.values(scores).every((s) => patientGates(s, { memoryGb }).every((g) => g.passed !== false));
 }
@@ -144,7 +153,7 @@ async function main() {
     return console.log(`[patients] frozen: prompt ${PATIENT_PROMPT_VERSION}`);
   }
   const cases = loadPatientCases(args.set);
-  const why = refusals(args, { phase29Clean: args.provider === "local" && (await englishBlindIsClean()), alreadyRun: wasRun(args.set), notFrozen: notFrozen(patientSettings(), readFrozen()), sentences: cases.length });
+  const why = refusals(args, { alreadyRun: wasRun(args.set), notFrozen: notFrozen(patientSettings(), readFrozen()), sentences: cases.length });
   if (why.length) throw new Error(why.join("; "));
   if (!(args.provider === "script" ? await runScripted(cases) : await runLocal(args, cases))) process.exitCode = 1;
 }

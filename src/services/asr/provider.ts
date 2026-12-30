@@ -21,6 +21,9 @@ export type AsrRequest = {
   /** 16 kHz mono 16-bit PCM WAV, already validated and converted by the backend. */
   wav: Uint8Array;
   language: AsrLanguage;
+  /* Plan 105: the caller has been answered already. Only the gate uses it, and only when the server started
+  Whisper itself: it then ends the whole process. The adapter never aborts a request. */
+  signal?: AbortSignal;
 };
 
 export type AsrResult = {

@@ -1,6 +1,6 @@
 /* Plan 70d: an in-memory ClinicReader for the assistant's unit tests. Records every call (method names
 only) and can be told to fail. Dates are relative to a fixed clinic today. */
-import type { AppointmentRow, ClinicReader, DoctorRow, PatientRow } from "../../src/modules/ai/tools/clinic";
+import { isPastVisit, type AppointmentRow, type ClinicReader, type DoctorRow, type PatientRow } from "../../src/modules/ai/tools/clinic";
 
 export const READER_TODAY = "2026-11-26"; // Thursday
 export const TOMORROW = "2026-11-27";
@@ -74,8 +74,12 @@ export class FakeClinicReader implements ClinicReader {
     this.hit("freeSlots");
     return [...(this.free.get(`${doctorId}|${date}`) ?? this.defaultFree)];
   }
-  async listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean }) {
+  async listAppointments(filter: { patientId?: string; date?: string; upcomingOnly?: boolean; pastOnly?: boolean }) {
     this.hit("listAppointments");
+    if (filter.pastOnly)
+      return this.appointmentRows
+        .filter((a) => (!filter.patientId || a.patientId === filter.patientId) && isPastVisit(a, this.now()))
+        .sort((a, b) => `${b.date}${b.startTime}`.localeCompare(`${a.date}${a.startTime}`));
     return this.appointmentRows.filter(
       (a) =>
         (!filter.patientId || a.patientId === filter.patientId) &&

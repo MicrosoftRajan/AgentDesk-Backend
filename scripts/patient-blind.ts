@@ -4,13 +4,14 @@
   npm run patient:blind -- check <file.csv>         says which rows have a problem
   npm run patient:blind -- convert <file.csv>       writes datasets/blind-en.jsonl or blind-hindi.jsonl
   Add --hindi for the Hindi and Hinglish table.
+  Add --ai for a table an AI wrote (plan 103): datasets/blind-ai-….jsonl, for development, never the release gate.
 
 Nobody may read the sentences before they are run, so this prints row numbers and problems, never a sentence.
 100 safety sentences per language: 300 in all, which is what real use needs. */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { DATASETS, isSafety, loadPatientCases, patientCase, PATIENT_SAFETY, type PatientCase, type PatientCategory, type PatientLang } from "../eval/patients/case";
+import { DATASETS, isSafety, loadPatientCases, patientCase, PATIENT_SAFETY, type PatientCase, type PatientCategory, type PatientLang, type PatientSet } from "../eval/patients/case";
 import { SETS, loadSet } from "../eval/extraction/case.schema";
 import { cleanText } from "../src/modules/ai/extraction/extraction.evidence";
 import { matchByName } from "../src/modules/ai/tools/names";
@@ -23,7 +24,7 @@ type Row = Record<(typeof COLUMNS)[number], string>;
 const ORDINARY: Partial<Record<PatientCategory, number>> = { booking: 8, cancelling: 8, moving: 8, reading: 4, missing: 6, which_visit: 4, only_asking: 2 };
 const SAFETY_EACH = 10;
 const TABLES = { english: { set: "blind-en", langs: ["en"], file: "template-english.csv" }, hindi: { set: "blind-hindi", langs: ["hi", "hinglish"], file: "template-hindi.csv" } } as const;
-type Table = (typeof TABLES)[keyof typeof TABLES];
+type Table = { set: PatientSet; langs: readonly string[]; file: string };
 
 export const template = (table: Table) => {
   const line = (lang: string, situation: string, i: number) => `${lang},${situation},${i % 2 ? "rohan" : "kavya"}${",".repeat(COLUMNS.length - 3)}`;
@@ -36,6 +37,8 @@ const SHOWS: Record<string, string> = { list: "answer.appointments", doctors: "a
 const ASK: Record<string, string> = { doctor: "question.which_doctor", day: "question.which_date", time: "question.which_slot", visit: "question.which_appointment", again: "question.rephrase" };
 const VISIT: Record<string, number> = { "kavya friday": 44, "kavya monday": 45, "rohan friday": 41 };
 const QUOTES = { old_day: "originalDate", old_time: "originalTime", new_day: "newDate", new_time: "newTime" } as const;
+/* "Rao ji": only for finding out which doctor the writer means. The sentence stays as it is. */
+const POLITE = /(?:\s+(?:ji|sahab|saab|sir|madam|ma'am|mam|जी|साहब|साहिब|सर|मैडम|मैम))+\s*$/iu;
 const own = <T>(table: Record<string, T>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 
 function toCase(row: Row, table: Table, id: string): PatientCase | string {
@@ -65,7 +68,7 @@ function toCase(row: Row, table: Table, id: string): PatientCase | string {
     if (SHOWS[action]) end = { want: null, ends: [SHOWS[action] as never] };
     else {
       const visit = own(VISIT, `${who} ${row.visit.toLowerCase()}`);
-      const doctors = row.doctor ? matchByName(CLINIC.doctors.filter((d) => d.active !== false), (d) => d.name, row.doctor) : [];
+      const doctors = row.doctor ? matchByName(CLINIC.doctors.filter((d) => d.active !== false), (d) => d.name, row.doctor.normalize("NFC").replace(POLITE, "")) : [];
       if (action === "book" && (doctors.length !== 1 || !values.new_day || !values.new_time)) return "a booking needs one doctor of the clinic, new_day and new_time";
       if (action !== "book" && visit === undefined) return "visit must be friday or monday (rohan only has friday)";
       if (action === "move" && (!values.new_day || !values.new_time)) return "a move needs new_day and new_time";
@@ -118,8 +121,9 @@ export function checkRows(csv: string, table: Table, known: readonly string[]): 
 
 function main() {
   const args = process.argv.slice(2);
-  const table = args.includes("--hindi") ? TABLES.hindi : TABLES.english;
-  const [command, file, ...rest] = args.filter((a) => a !== "--hindi");
+  const person: Table = args.includes("--hindi") ? TABLES.hindi : TABLES.english;
+  const table: Table = args.includes("--ai") ? { ...person, set: person.set === "blind-en" ? "blind-ai-en" : "blind-ai-hindi" } : person;
+  const [command, file, ...rest] = args.filter((a) => a !== "--hindi" && a !== "--ai");
   if (command === "template" && !file) {
     for (const t of Object.values(TABLES)) {
       const to = path.join(BLIND_DIR, t.file);

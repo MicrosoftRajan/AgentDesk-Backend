@@ -460,7 +460,8 @@ Fill in `.env`. **Never commit it.** Every variable is described in [`.env.examp
 | `CLINIC_TIMEZONE` | `Asia/Kolkata` |
 | `LOCAL_LLM_URL`, `LOCAL_LLM_MODEL` | The local language model for staff, patients and doctors, development only. Unset: AI routes return `503`. |
 | `AI_PATIENT_ASSISTANT` | `1` opens the patient assistant. Default `0` (`403 AI_SURFACE_NOT_AVAILABLE`). |
-| `LOCAL_LLM_REAL_DATA` | `1` lets the local model work with a hosted database and in the Docker image, for staff and doctors (plan 101). Refused with `AI_PATIENT_ASSISTANT=1`. Drafts still can't be sent. |
+| `LOCAL_LLM_REAL_DATA` | `1` lets the local model work with a hosted database and in the Docker image, for staff and doctors (plan 101). Refused with `AI_PATIENT_ASSISTANT=1`, unless `LOCAL_LLM_REAL_DATA_PATIENTS=1`. Drafts still can't be sent. |
+| `LOCAL_LLM_REAL_DATA_PATIENTS` | `1` also allows patients' assistant with real data, for trying it on one computer (plan 102). Their drafts can't be confirmed. |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Medical-record file storage (optional; set both or neither) |
 | `CORS_ALLOWED_ORIGINS` | **Required.** Browser origins for CORS and the live WebSocket, comma-separated, no path, never `*` |
 | `TRUST_PROXY_HOPS` | Optional, 0–5, default 0. The exact number of reverse proxies in front of the server. 0 ignores `X-Forwarded-For`; too high lets clients choose their own address |

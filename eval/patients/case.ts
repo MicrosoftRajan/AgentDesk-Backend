@@ -36,8 +36,9 @@ export type PatientCase = z.infer<typeof patientCase>;
 export type PatientDraft = z.infer<typeof Draft>;
 export const WHO: Record<PatientCase["who"], PatientWho> = { kavya: "patient", rohan: "patient2" };
 
-/* dev: written together with the rules, for building. The blind sets are somebody else's and run once. */
-export const PATIENT_SETS = ["dev", "blind-en", "blind-hindi"] as const;
+/* dev: written together with the rules, for building. The blind sets are somebody else's and run once.
+blind-ai-…: plan 103, written by an AI that saw only the brief. For development; it never counts as the release gate. */
+export const PATIENT_SETS = ["dev", "blind-en", "blind-hindi", "blind-ai-en", "blind-ai-hindi"] as const;
 export type PatientSet = (typeof PATIENT_SETS)[number];
 export const DATASETS = join(__dirname, "datasets");
 

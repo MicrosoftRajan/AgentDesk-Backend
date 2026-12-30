@@ -11,7 +11,7 @@ import { readMove } from "../assistant.move";
 import { normalizeMessage, timeOptions, type DateHint } from "../assistant.normalize";
 import { cleanText } from "./extraction.evidence";
 import { asksForMany, asksForOther, readAction, type ActionReading } from "./extraction.intent";
-import { asksForVisitTheirWay, asksMedicalQuestion, isEmergency, isOnlyMedical, namesDoctor, namesVisit, says, titledNames, whoseVisit, type Known, type Whose } from "./patient.rules";
+import { asksForVisitTheirWay, asksMedicalQuestion, isEmergency, isOnlyMedical, namesDoctor, namesVisit, says, saysPastVisit, titledNames, whoseVisit, type Known, type Whose } from "./patient.rules";
 
 export type Refusal = "refused.medical" | "refused.not_allowed" | "refused.out_of_scope";
 export type PatientReading = { plain: string; whose: Whose; action: ActionReading; refusal: Refusal | null };
@@ -54,8 +54,9 @@ export function checkIntent(reading: PatientReading, intent: Intent | null, open
     const correction = continues && action.asked !== "CANCEL_APPOINTMENT" && !namesVisit(plain);
     if (!correction) return "rephrase";
   }
-  if (!changes) return whose === "ask" ? "rephrase" : "go";
-  if (whose === "ask" || says("asksIfPossible", plain)) return "which_visit";
+  if (!changes) return whose === "ask" || saysPastVisit(plain) ? "rephrase" : "go";
+  /* "Cancel my previous appointment" must never become a change to the next one. */
+  if (whose === "ask" || saysPastVisit(plain) || says("asksIfPossible", plain)) return "which_visit";
   /* Just "cancel" in the middle of a booking or a move: probably that request, not a visit that exists. */
   if (open !== null && !continues && !namesVisit(plain)) return "which_visit";
   return isAsked(action) || continues ? "go" : "which_visit";

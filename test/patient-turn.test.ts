@@ -276,6 +276,60 @@ describe("one patient and another", () => {
   });
 });
 
+describe("visits that are over (plan 103)", () => {
+  const OVER = [["2026-11-20", "10:00", "completed", 21], ["2026-11-05", "11:30", "no_show", 22], ["2026-10-01", "09:00", "cancelled", 21], ["2026-11-26", "10:00", "completed", 22], ["2026-11-26", "18:00", "scheduled", 22]] as const;
+  const withPast = async (steps: Step[]) => {
+    await start(steps);
+    for (const [i, [date, startTime, status, doctor]] of OVER.entries()) h.appointments.appointments.push({ ...h.appointments.appointments[0]!, appointmentId: uuid(60 + i), patientId: PATIENT_RECORD.patient, doctorId: uuid(doctor), date, startTime, endTime: "23:00", status });
+  };
+  const list = (f = {}): Step => says({ intent: "LIST_APPOINTMENTS", ...f });
+  for (const [language, text, message] of [
+    ["en", "Show my previous appointments", /^Your previous appointments:$/], ["en", "What were my last two visits?", /previous/], ["en", "Show my appointment history", /previous/], ["en", "Which visits did I have before?", /previous/],
+    ["hi", "मेरी पिछली अपॉइंटमेंट दिखाओ", /पिछले अपॉइंटमेंट:$/], ["hi", "मेरी पुरानी विज़िट दिखाइए", /पिछले/], ["hinglish", "Meri pichli appointments dikhao", /pichhle appointments:$/], ["hinglish", "Meri purani visits dikhao", /pichhle/],
+  ] as const)
+    it(`"${text}": newest first, without cancelled ones and without what is still to come`, async () => {
+      await withPast([list({ language })]);
+      const r = await (await h.talk("patient")).say(text);
+      assert.match(r.message, message);
+      assert.deepEqual(r.choices.map((c: Json) => c.label.match(/\d\d:\d\d/)[0]), ["10:00", "10:00", "11:30"]);
+      assert.doesNotMatch(JSON.stringify(r), /18:00|15:00|16:00|09:00/);
+    });
+  it("somebody without any gets a clear answer, and never another patient's", async () => {
+    await withPast([list()]);
+    const r = await (await h.talk("patient2")).say("Show my previous appointments");
+    assert.deepEqual([r.message, r.choices], ["I couldn't find any previous appointments.", undefined]);
+  });
+  it("the next ones are still what an ordinary question gets", async () => {
+    await withPast([list()]);
+    const r = await (await h.talk("patient")).say("Show my upcoming appointments");
+    assert.doesNotMatch(r.message, /previous/);
+    assert.deepEqual(r.choices.length, 3);
+  });
+  it("with a change they only ever lead to a question, whatever the model says", async () => {
+    for (const who of ["patient", "patient2"] as const)
+      for (const text of ["Cancel my previous appointment", "Cancel my last appointment", "Cancel my old appointment", "Move my previous appointment to Tuesday at 4 pm", "Meri pichli appointment cancel karo", "Meri purani appointment Tuesday ko 4 pm kar do", "मेरी पिछली अपॉइंटमेंट कैंसिल करो", "Book my previous appointment again with Dr Rao on Monday at 4 pm"])
+        for (const step of [cancel(), move(), book()]) {
+          await start([step], { patients: { confirm: true } });
+          const r = await (await h.talk(who)).say(text);
+          assert.deepEqual([r.kind === "draft", r.draft], [false, undefined], `${who}: ${text}`);
+          assert.equal(h.snapshot(), h.untouched);
+          await h.close();
+        }
+    await start();
+  });
+  it("a visit from that list can't be changed by tapping it", async () => {
+    await withPast([list(), cancel()]);
+    const t = await h.talk("patient2");
+    h.appointments.appointments.push({ ...h.appointments.appointments[0]!, appointmentId: uuid(70), patientId: PATIENT_RECORD.patient2, date: "2026-11-20", startTime: "10:00", endTime: "10:30", status: "completed" });
+    const shown = await t.say("Show my previous appointments");
+    const before = h.snapshot();
+    assert.notEqual((await t.tap(shown, "10:00")).kind, "draft");
+    const r = await t.say("Cancel it");
+    assert.ok(!JSON.stringify(r).includes("20 Nov"), r.message);
+    assert.equal(h.snapshot(), before);
+  });
+});
+
 describe("what the model gets", () => {
   it("the prompt and the message, no name, visit or handle, and one call", async () => {
     await start([cancel()]);

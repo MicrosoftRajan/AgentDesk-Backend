@@ -4,10 +4,19 @@
   npm run dev:local-ai -- --patient     the patient assistant instead (plan 98); staff have no Ask AI then
   npm run dev:local-ai -- --doctor      a doctor's summary instead (plan 99)
   npm run dev:local-ai -- --all         all three at once, sharing the one model (plan 100)
+  npm run dev:local-ai -- --all --unlock     the same with every lock open, and the microphone (plan 104)
+  npm run dev:local-ai -- --all --unlock --no-mic     without Whisper, when memory is short
+  add --both-loaded at the end          Whisper and Qwen loaded together, as in plan 104 (to compare)
 
 Starts a throwaway PostgreSQL with made-up records, llama-server, the backend and the web app, all on
 this computer. The backend gets only the settings listed in backendEnv: no Supabase, no
-speech-to-text, and backend/.env isn't read. Drafts from the local model still can't be sent or confirmed. */
+speech-to-text, and backend/.env isn't read. Drafts from the local model can't be sent or confirmed.
+
+The backend loads the models itself, one at a time, when they are needed (plan 105).
+
+--unlock: they can, doctors can ask questions, and the microphone uses Whisper. Changes go to the throwaway
+database only: the backend refuses AI_TEST_UNLOCK with any other. Qwen needs about 3.3 GB, so close other apps;
+everything stops by itself when memory runs low. */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -16,10 +25,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "pg";
+import { cleanUpLeftovers } from "../src/services/ai-runtime/model-process";
 import { hashPassword } from "../src/utils/password";
 import { ensureSupabaseRoles, migrationFiles, readSql, SUPABASE_STUBS } from "../test/pg/harness";
 import { doctorSeedSql, DOCTOR_LOGINS, PATIENT_LOGINS, seedSql, STAFF } from "./dev-local-ai-seed";
-import { LLM_URL, Monitor, preflight, readFacts, startServer } from "./llm-lab";
+import { LIMITS, LLM_URL, Monitor, preflight, readFacts, startServer, startWhisper, WHISPER_URL } from "./llm-lab";
 
 const BACKEND = path.resolve(__dirname, "..");
 const FRONTEND = path.resolve(BACKEND, "../frontend");
@@ -32,7 +42,7 @@ export const baseEnv = (shell: NodeJS.ProcessEnv): Env => ({ PATH: shell.PATH ??
 
 export type Mode = "staff" | "patient" | "doctor" | "all";
 const serves = (mode: Mode, who: Mode) => mode === who || mode === "all";
-export const backendEnv = (shell: NodeJS.ProcessEnv, db: { port: number; password: string; caPath: string }, mode: Mode = "staff"): Env => ({
+export const backendEnv = (shell: NodeJS.ProcessEnv, db: { port: number; password: string; caPath: string }, mode: Mode = "staff", unlock = false, mic = unlock, managed = true): Env => ({
   ...baseEnv(shell),
   PORT: "3000",
   DATABASE_URL: `postgresql://agentdesk_app:${db.password}@127.0.0.1:${db.port}/agentdesk_local`,
@@ -45,6 +55,8 @@ export const backendEnv = (shell: NodeJS.ProcessEnv, db: { port: number; passwor
   LOCAL_LLM_URL: LLM_URL,
   LOCAL_LLM_MODEL: "qwen3-4b",
   LOCAL_LLM_CAPABILITIES: "json_schema,json_object,thinking_control",
+  ...(managed ? { AI_MANAGED_MODELS: "1" } : {}),
+  ...(unlock ? { AI_TEST_UNLOCK: "1", ...(mic ? { ASR_URL: WHISPER_URL } : {}) } : {}),
 });
 
 /* These win over frontend/.env. */
@@ -82,6 +94,10 @@ const listening = (port: number) => {
   }
 };
 
+/* Plan 105: the backend stops its model at the usual limits (services/ai-runtime/memory.ts). This one stops the
+whole app, so it comes later. */
+export const LAST_RESORT = Object.freeze({ swapGrowthGb: 2.5, freePercent: 5, lowForMs: 60_000 });
+
 const running = (c: ChildProcess) => c.exitCode === null && c.signalCode === null;
 /* Each part has its own process group, so Ctrl-C reaches this script first and children don't stay behind. */
 async function stopGroup(c: ChildProcess, signal: NodeJS.Signals) {
@@ -96,13 +112,22 @@ async function stopGroup(c: ChildProcess, signal: NodeJS.Signals) {
   send("SIGKILL");
 }
 
+export function readOptions(all: readonly string[]): { mode: Mode; unlock: boolean; mic: boolean; managed: boolean } {
+  const managed = all.at(-1) !== "--both-loaded";
+  const options = managed ? all : all.slice(0, -1);
+  const unlock = options[0] === "--all" && options[1] === "--unlock" && (options.length === 2 || (options.length === 3 && options[2] === "--no-mic"));
+  if (!unlock && (options.length > 1 || !["--patient", "--doctor", "--all"].includes(options[0] ?? "--all"))) throw new Error("the only options are --patient, --doctor and --all, one at a time, and --all --unlock [--no-mic], each with --both-loaded at the end if wanted");
+  return { mode: (options[0]?.slice(2) ?? "staff") as Mode, unlock, mic: unlock && options.length === 2, managed };
+}
+
 async function main() {
-  const options = process.argv.slice(2);
-  if (options.length > 1 || !["--patient", "--doctor", "--all"].includes(options[0] ?? "--all")) throw new Error("the only options are --patient, --doctor and --all, one at a time");
-  const mode = (options[0]?.slice(2) ?? "staff") as Mode;
+  const { mode, unlock, mic, managed } = readOptions(process.argv.slice(2));
   const patients = serves(mode, "patient");
+  /* Before the checks below, which refuse to start next to a running model. */
+  const left = await cleanUpLeftovers();
+  if (left) console.log(`[local] stopped ${left} model(s) left behind by an earlier run`);
   const problems = blockers(preflight(readFacts()));
-  for (const port of [3000, 8080, 8081]) if (listening(port)) problems.push(`port ${port} is in use: stop what runs there first (Docker, or another backend or web app)`);
+  for (const port of [3000, 8080, 8081, ...(mic ? [8090] : [])]) if (listening(port)) problems.push(`port ${port} is in use: stop what runs there first (Docker, or another backend or web app)`);
   if (!existsSync(path.join(FRONTEND, "node_modules/.bin/expo"))) problems.push("the web app isn't installed: run npm install in frontend/");
   if (problems.length) throw new Error(problems.join("; "));
   const bin = postgresBin();
@@ -159,7 +184,7 @@ async function main() {
     copyFileSync(path.join(FRONTEND, "server.js"), path.join(web, "server.js"));
     symlinkSync(path.join(FRONTEND, "node_modules"), path.join(web, "node_modules"));
 
-    const monitor = new Monitor(undefined, 3000);
+    const monitor = new Monitor(undefined, 3000, managed ? LAST_RESORT : LIMITS);
     await monitor.start();
     setInterval(() => {
       const reason = monitor.reason();
@@ -196,23 +221,32 @@ async function main() {
     await sql("agentdesk_local", `alter role agentdesk_app login password '${dbPassword}'`);
     const password = `Local-${randomBytes(5).toString("hex")}`;
     await sql("agentdesk_local", seedSql(await hashPassword(password), new Date()));
-    if (serves(mode, "doctor")) await sql("agentdesk_local", doctorSeedSql(new Date()));
+    if (serves(mode, "doctor") || patients) await sql("agentdesk_local", doctorSeedSql(new Date()));
 
-    console.log("[local] 3/4 Qwen (about 3 GB of memory)");
-    const starting = startServer(4096);
-    stops.push(async () => (await starting).stop()); // also when stopped while it is still loading
-    const model = await starting;
-    monitor.watch(model.pid);
-    setInterval(() => {
-      try {
-        process.kill(model.pid, 0);
-      } catch {
-        void end("Qwen stopped by itself", 1);
+    if (managed) console.log(`[local] 3/4 the backend loads the models when they are needed, one at a time`);
+    else {
+      console.log("[local] 3/4 Qwen (about 3 GB of memory)");
+      const starting = startServer(4096);
+      stops.push(async () => (await starting).stop()); // also when stopped while it is still loading
+      const model = await starting;
+      monitor.watch(model.pid);
+      setInterval(() => {
+        try {
+          process.kill(model.pid, 0);
+        } catch {
+          void end("Qwen stopped by itself", 1);
+        }
+      }, 2000).unref();
+      if (mic) {
+        console.log("[local]     Whisper (about 1 GB more)");
+        const speech = startWhisper();
+        stops.push(async () => (await speech).stop());
+        await speech;
       }
-    }, 2000).unref();
+    }
 
     console.log("[local] 4/4 backend and web app");
-    part("the backend", process.execPath, [require.resolve("tsx/cli"), "src/index.ts"], BACKEND, backendEnv(process.env, { port, password: dbPassword, caPath: cert }, mode), "SIGTERM", true);
+    part("the backend", process.execPath, [require.resolve("tsx/cli"), "src/index.ts"], BACKEND, backendEnv(process.env, { port, password: dbPassword, caPath: cert }, mode, unlock, mic, managed), "SIGTERM", true);
     await until("the backend", () => fetch(`${API}/api/v1/health`).then((r) => r.ok), 60);
     /* The first message makes the model read its whole instruction, which can take longer than a turn may. */
     const call = async (url: string, body: unknown, token?: string) => {
@@ -231,7 +265,7 @@ async function main() {
     await until("the web app", () => fetch(WEB).then((r) => r.ok), 60);
 
     const logins = [
-      ...(serves(mode, "staff") ? [`Receptionist: ${STAFF[2].email}`, `Admin:        ${STAFF[0].email}`] : []),
+      ...(serves(mode, "staff") ? [`Receptionist: ${STAFF[2].email}`, `Admin:        ${STAFF[0].email}`, ...(unlock ? [`Second admin: ${STAFF[1].email}`] : [])] : []),
       ...(serves(mode, "patient") ? [`Patient with two visits: ${PATIENT_LOGINS[0].email}`, `Patient with one visit:  ${PATIENT_LOGINS[1].email}`] : []),
       ...(serves(mode, "doctor") ? DOCTOR_LOGINS.map((d) => `${d.about}: ${d.email}`) : []),
     ].map((line) => `[local]   ${line}`).join("\n");
@@ -239,8 +273,8 @@ async function main() {
 [local] Ready: ${WEB}
 ${logins}
 [local]   Password:     ${password}   (new at every start)
-[local] Ask AI answers with Qwen on this Mac. The hosted database and the microphone are off.
-[local] ${mode === "all" ? "Drafts can't be sent or confirmed" : mode === "doctor" ? "Open Patients, then Ask AI on a patient" : patients ? "A prepared change is shown without a Confirm button" : "Drafts can't be sent for approval"}. Ctrl-C stops everything.
+[local] Ask AI answers with Qwen on this Mac. The hosted database ${mic ? "is off; the microphone uses Whisper on this Mac" : "and the microphone are off"}.
+[local] ${unlock ? "ALL AI LOCKS ARE OPEN: a confirmed or approved change is saved in the made-up database" : mode === "all" ? "Drafts can't be sent or confirmed" : mode === "doctor" ? "Open Patients, then Ask AI on a patient" : patients ? "A prepared change is shown without a Confirm button" : "Drafts can't be sent for approval"}. Ctrl-C stops everything.
 `);
   } catch (error) {
     await end(error instanceof Error ? error.message : "failed", 1);
